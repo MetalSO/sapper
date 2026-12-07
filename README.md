@@ -44,7 +44,7 @@ scenario (office, research, engineering, any long-horizon cooperative work):
 - **Start from [nvwabase · the Nüwa Foundation](https://github.com/N1nEmAn/nvwabase)** — the general-purpose base with all three capabilities, no pentest doctrine, ready for you to iterate your own division of labor
 - **Or fork this project** — but the doctrine is NOT the only thing to change; the environment wiring must change too:
   - `docker/commander/SKILL.md` (the 426-line doctrine) → your scenario's strategy
-  - `BENCHMARK_BASE_URL` and related platform env vars → the competition engine hard-verifies the arena API at boot (that's why configuring only a model key without a platform address yields `BENCHMARK_BASE_URL is not set`); running off the competition platform means providing or stubbing that platform interface yourself
+  - `BENCHMARK_BASE_URL` and related platform env vars → the competition engine hard-verifies the arena API at boot (that's why configuring only a model key without a platform address yields `BENCHMARK_BASE_URL is not set`); running off the competition platform means providing or stubbing that platform interface yourself. This fork ships a second platform mode for CTFd platforms such as ctf.show (`SAPPER_PLATFORM=ctfd`, cookie auth) — see "6. Quick Start"
   - model gateway & key env vars (`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `SAPPER_MODEL` / `SAPPER_KEY_POOL` ...) → your own model services
   - watchdog budget/deadline and report templates → adjust to your scenario
 - With AI, everything is flexible — even the doctrine can be rewritten with AI's help
@@ -237,24 +237,168 @@ Multi-stage deep-dive chains (an industry report puts their success rate at
 
 ## 6. Quick Start
 
+Two ways to use sapper: the **local CLI** (one command, one fact graph) and the
+**Docker legion** (the full form: AI commander + workers + watchdog, plays a
+competition on its own).
+
+### 6.1 Local CLI (Python stdlib only, zero deps)
+
 ```bash
-bash install.sh                      # symlink the sapper CLI (stdlib-only, zero deps)
+bash install.sh                      # symlink the sapper CLI into ~/.local/bin
 sapper setup --goal "assess http://target" --agents
 sapper status                        # board & frontier
 ```
 
-Docker (the full legion):
+### 6.2 Docker legion: build the image
+
+**Before you build**
+
+- Start Docker Desktop.
+- The build pulls the Kali base image from Docker Hub. If that times out on your
+  network, set a proxy in Docker Desktop under **Settings → Resources → Proxies**
+  (e.g. `http://127.0.0.1:7890`), then apply and restart.
+- Windows users: the repository ships a `.gitattributes` that forces LF line
+  endings on every text file. If your clone predates it, run
+  `git add --renormalize .` once (or re-clone), otherwise the container fails at
+  startup with `env: 'bash\r': No such file or directory`.
+
+**One-step build (recommended)**
 
 ```bash
-# Option A: build from source
-docker build -f docker/Dockerfile.commander -t sapper:latest .
-
-# Option B: download the pre-built image (~1.2GB, full Kali toolchain + sapper + offline KB)
-# → [Release v18-champion](https://github.com/N1nEmAn/sapper-v2/releases/tag/v18-champion)
-docker load < sapper-v18-mixed.tar.gz
+bash docker/build-all.sh
 ```
 
-Environment variables (model gateways / key pool / budget): [docker/ENV.md](docker/ENV.md).
+PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1
+```
+
+**The image is built in three stacked layers** and they must be built in order.
+You only ever run the top one; the two below it are build-cache layers:
+
+| # | Dockerfile | Image | What this layer adds |
+|---|---|---|---|
+| 1 | `docker/Dockerfile` | `sapper-agent:latest` | Kali, the common pentest toolchain, Python tooling, the sapper code |
+| 2 | `docker/Dockerfile.tmux` | `sapper-agent:tmux` | tmux, so several AIs can work in parallel windows |
+| 3 | `docker/Dockerfile.commander` | `sapper:latest` | the AI commander, worker, watchdog, extra tools and the offline KB. **This is the image you run** |
+
+Manual build, same order:
+
+```bash
+docker build -f docker/Dockerfile            -t sapper-agent:latest .
+docker build -f docker/Dockerfile.tmux       -t sapper-agent:tmux   .
+docker build -f docker/Dockerfile.commander  -t sapper:latest       .
+```
+
+> The pre-built image from the upstream Release (`sapper-v18-mixed.tar.gz`)
+> does not contain the CTFd support added in this fork and only works with the
+> original TSecBench hosted mode. To connect to a CTFd platform such as
+> ctf.show, build from source as shown above.
+
+### 6.3 Docker legion: what you need
+
+| Item | How to get it |
+|---|---|
+| **Cookie** | Log in to the competition platform in your browser, press F12 → **Network** → reload → pick any request → copy the whole value after `Cookie:` in the request headers (looks like `session=xxxx`) |
+| **Model gateway URL** | The URL of your model service. **If the gateway runs on your own machine it must be written as `http://host.docker.internal:PORT`**, not `127.0.0.1` — inside the container, `127.0.0.1` is the container itself |
+| **Model key** | The API key for that gateway |
+| **Model id** | The model id your gateway exposes, e.g. `glm-5.3[1m]` or `cn:deepseek-v4-flash` |
+
+Cookies expire. When that happens, copy a fresh one from the browser.
+
+### 6.4 Docker legion: run
+
+**Option 1: the run script (recommended)**
+
+```bash
+CTF_COOKIE="session=xxxxxxxx" ANTHROPIC_AUTH_TOKEN="your-key" bash docker/run-ctfd.sh
+```
+
+PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session=xxxxxxxx" -AuthToken "your-key"
+```
+
+The script defaults to `https://ctf.show`, gateway `http://host.docker.internal:7863`
+and a 470 minute budget. Other options (`-BaseUrl`, `-Gateway`, `-Model`,
+`-DataDir`, `-Minutes`, `-MaxWorkers`) are listed at the top of the script. Each
+run removes the old container of the same name first.
+
+**Option 2: plain docker run**
+
+Linux / macOS / Git Bash:
+
+```bash
+docker run -d --name sapper \
+           -v "$(pwd)/sapper-data:/work/runs" \
+           -e SAPPER_PLATFORM=ctfd \
+           -e CTF_BASE_URL=https://ctf.show \
+           -e CTF_COOKIE="session=xxxxxxxx" \
+           -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 \
+           -e ANTHROPIC_AUTH_TOKEN="your-key" \
+           -e SAPPER_MODEL="cn:deepseek-v4-flash" \
+           sapper:latest
+```
+
+PowerShell does not accept `\` line continuations, so write it on one line:
+
+```powershell
+docker run -d --name sapper -v D:\sapper-data:/work/runs -e SAPPER_PLATFORM=ctfd -e CTF_BASE_URL=https://ctf.show -e CTF_COOKIE="session=xxxxxxxx" -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 -e ANTHROPIC_AUTH_TOKEN="your-key" -e SAPPER_MODEL="cn:deepseek-v4-flash" sapper:latest
+```
+
+Notes:
+
+- `-v host-dir:/work/runs` maps the data directory out of the container. With
+  it, graphs and logs survive deleting the container; without it they live only
+  inside the container.
+- `SAPPER_PLATFORM=ctfd` enables CTFd mode. Without it sapper runs the original
+  TSecBench hosted mode.
+- On a Linux host, Docker Desktop's `host.docker.internal` does not exist by
+  default; add `--add-host=host.docker.internal:host-gateway` to the command.
+
+Once started, the container validates the platform and model settings and then
+loops on its own: list challenges → boot the challenge container → solve →
+submit flags → close the container, until everything is solved or the time
+budget is spent. Challenges already solved on the platform are skipped.
+
+### 6.5 Watching it run
+
+```bash
+docker logs -f sapper                                     # run log; one heartbeat line per commander board refresh
+docker exec -it sapper tmux attach -t sapper-cmd          # open tmux and watch the AI panes
+docker exec -it sapper /opt/sapper/docker/commander/worker.sh board   # war board: per-challenge state, flags, panes
+```
+
+Press `Ctrl+b` then `d` to leave tmux without stopping anything.
+
+A healthy start shows `platform reachable`, `tmux session 'sapper-cmd' up`,
+`commander TUI launched` and `watchdog started` in the log, in that order.
+
+### 6.6 Stop, restart, clean up
+
+```bash
+docker stop sapper        # stop; container and data are kept
+docker start sapper       # start it again
+docker rm -f sapper       # remove the container (data goes with it unless you started with -v)
+docker cp sapper:/work/runs ./sapper-runs-backup   # back up the data before removing
+```
+
+### 6.7 Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Build fails with `failed to fetch oauth token` / timeout on `auth.docker.io` | The Docker daemon cannot reach Docker Hub | Set a proxy in Docker Desktop → Settings → Resources → Proxies |
+| Container exits with `env: 'bash\r': No such file or directory` | Scripts were checked out with Windows line endings | Run `git add --renormalize .`, then rebuild |
+| `model CLI smoke test failed` in the log | Usually the gateway URL is `127.0.0.1` | Use `http://host.docker.internal:PORT`, remove the container and run again |
+| `Claude Code doesn't recognize the model ...` in the log | Informational only, not an error | Ignore it; the smoke test is fine as long as it prints `model CLI ok` |
+| `cannot reach .../api/v1/challenges`, or a login page is returned | The cookie expired | Copy a fresh cookie, remove the container and run again |
+| `Request Too Fast!` | The platform rate-limits container starts | Expected; sapper retries later |
+| The watchdog's `deadline` looks like it has already passed | The container clock is UTC, 8 hours behind Beijing time | Nothing to do; read the remaining time from `budget_left` on the board |
+
+The full environment-variable reference (model gateway / key pool / budget /
+CTFd endpoint overrides) is in [docker/ENV.md](docker/ENV.md).
 
 Single-graph operation, the fact-intent CLI, and multi-challenge sweeps:
 see [SKILL.md](SKILL.md).

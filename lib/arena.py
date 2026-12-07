@@ -117,13 +117,25 @@ class ArenaClient:
             raise ArenaError(f"arena config already exists: {path}")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
-            "base_url": "https://benchmark.example.com",
-            "token": "ENV:BENCHMARK_TOKEN",
+            "platform": "ctfd",
+            "base_url": "https://ctf.example.com",
+            "cookie": "ENV:CTF_COOKIE",
             "timeout": 30,
+            "paths": {
+                "list": "/api/v1/challenges",
+                "detail": "/api/v1/challenges/{id}",
+                "attempt": "/api/v1/challenges/attempt",
+                "instance": "/api/v1/plugins/ctfd-whale/container",
+            },
             "_comment": (
-                "Hosted mode needs nothing here — the platform injects "
-                "BENCHMARK_BASE_URL and BENCHMARK_TOKEN. This file is an "
-                "override for local testing / self-hosted runs."
+                "platform: ctfd (cookie auth, e.g. ctf.show) | tsecbench "
+                "(BENCHMARK_TOKEN header, hosted mode). For tsecbench hosted "
+                "runs the platform injects BENCHMARK_BASE_URL/BENCHMARK_TOKEN "
+                "and this file is only a local override; for ctfd set "
+                "CTF_BASE_URL/CTF_COOKIE env or base_url/cookie here. "
+                "\"cookie\" accepts ENV:VARNAME or a literal string; \"paths\" "
+                "overrides are optional — delete the whole block to use "
+                "built-in defaults."
             ),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path

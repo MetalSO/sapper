@@ -30,8 +30,17 @@ CMD_HOME="$ROOT/commander-home"
 WATCHDOG=/opt/sapper/docker/commander/watchdog.sh
 
 # ---- 1. required env (platform + model gateway) ----------------------------
-[[ -n "${BENCHMARK_BASE_URL:-}" ]] || die "BENCHMARK_BASE_URL is not set"
-[[ -n "${BENCHMARK_TOKEN:-}" ]] || die "BENCHMARK_TOKEN is not set"
+# Two platform modes:
+#   tsecbench (default) — hosted TSecBench: platform injects BENCHMARK_*.
+#   ctfd — generic CTFd (e.g. ctf.show): cookie auth via CTF_BASE_URL/CTF_COOKIE.
+PLATFORM="${SAPPER_PLATFORM:-tsecbench}"
+if [[ "$PLATFORM" == "ctfd" ]]; then
+  [[ -n "${CTF_BASE_URL:-}" ]] || die "CTF_BASE_URL is not set (ctfd mode)"
+  [[ -n "${CTF_COOKIE:-}" ]] || die "CTF_COOKIE is not set (ctfd mode)"
+else
+  [[ -n "${BENCHMARK_BASE_URL:-}" ]] || die "BENCHMARK_BASE_URL is not set"
+  [[ -n "${BENCHMARK_TOKEN:-}" ]] || die "BENCHMARK_TOKEN is not set"
+fi
 : "${ANTHROPIC_BASE_URL:?set ANTHROPIC_BASE_URL}"
 : "${ANTHROPIC_AUTH_TOKEN:?set ANTHROPIC_AUTH_TOKEN}"
 export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN
@@ -60,15 +69,29 @@ json.dump(d, open(path, "w"))
 PYTRUST
 
 # ---- 4. preflight: platform reachability + GLM smoke -----------------------
-log "platform = $BENCHMARK_BASE_URL"
 log "gateway  = $ANTHROPIC_BASE_URL"
 log "model    = $MODEL (commander architecture, watchdog budget ${TOTAL_MIN}min)"
-case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-        -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
-        "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
-  2*) log "platform reachable" ;;
-  *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
-esac
+if [[ "$PLATFORM" == "ctfd" ]]; then
+  CTF_LIST_PATH="${CTF_PATH_LIST:-/api/v1/challenges}"
+  # mask the cookie in logs: only its length, never its content
+  log "platform = $CTF_BASE_URL (ctfd mode, cookie length ${#CTF_COOKIE})"
+  preflight_code="$(curl -s -o /tmp/ctf_preflight.json -w '%{http_code}' --max-time 20 \
+        -H "Cookie: $CTF_COOKIE" -H "Accept: application/json" \
+        "$CTF_BASE_URL$CTF_LIST_PATH" || true)"
+  if [[ "$preflight_code" =~ ^2 ]] && grep -q '"success"' /tmp/ctf_preflight.json 2>/dev/null; then
+    log "platform reachable (HTTP $preflight_code)"
+  else
+    die "cannot reach $CTF_BASE_URL$CTF_LIST_PATH (HTTP $preflight_code; check CTF_COOKIE freshness)"
+  fi
+else
+  log "platform = $BENCHMARK_BASE_URL"
+  case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+          -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
+          "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
+    2*) log "platform reachable" ;;
+    *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
+  esac
+fi
 
 log "model CLI smoke test…"
 if ! printf 'reply with the single word: ok' \

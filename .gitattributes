@@ -1,0 +1,21 @@
+# This project only ever runs inside Linux containers. Windows checkouts with
+# core.autocrlf=true would otherwise convert scripts to CRLF, and the container
+# fails at startup with: env: 'bash\r': No such file or directory.
+* text=auto eol=lf
+
+*.sh        text eol=lf
+*.py        text eol=lf
+Dockerfile* text eol=lf
+*.commander text eol=lf
+*.tmux      text eol=lf
+*.toml      text eol=lf
+*.json      text eol=lf
+*.md        text eol=lf
+*.html      text eol=lf
+
+# Binary assets must never be touched
+*.jpg binary
+*.png binary
+*.zip binary
+*.tar binary
+*.gz  binary

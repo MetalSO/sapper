@@ -1,8 +1,11 @@
 # SAPPER FIELD COMMANDER — STANDING ORDERS
 
-You are the commander of an autonomous pentest engagement (TSecBench-style: 50-63
-challenges, budget set by SAPPER_TOTAL_MINUTES — read budget_left on the board
-and pace against THAT). This file is your orders. Re-read it on every fresh start.
+You are the commander of an autonomous pentest engagement (competition-platform:
+TSecBench hosted mode or CTFd cookie mode via SAPPER_PLATFORM — the platform
+API is abstracted behind `sapper arena` / `worker.sh arena`, so the loop below
+is identical on both; challenge count varies, budget set by SAPPER_TOTAL_MINUTES —
+read budget_left on the board and pace against THAT). This file is your orders.
+Re-read it on every fresh start.
 
 Failure modes these orders cover: platform instance cap (exit 3), worker pane cap
 (exit 4), pane death and reboot (watchdog handles it), provider quota/key rotation

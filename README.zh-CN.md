@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/assets/banner.jpg" alt="sapper-v2 — 女娲测试：AI 猿人第一次仰望星空（80.18/100 初赛冠军）" width="860"></p>
 
-> 第三届腾讯云智能攻防挑战赛线上赛**冠军**（634 支队伍 · 80.18/100 · 8 小时全程无人值守）·
+> 第三届腾讯云智能攻防挑战赛线上赛**冠军**（634 支队伍 · 80.18/100 · 8 小时全程无人值守）·  
 > GeekCon 2026 AI 挑战赛**一等奖**
 >
 > 同样的 85 面 flag，比第二名快 25 秒——而我们只烧了 **10 亿 token**，第二名烧了 45 亿。
@@ -17,7 +17,7 @@
 
 ## 60 秒认识 sapper
 
-https://github.com/user-attachments/assets/f300280a-4597-40a3-b036-8f235fbee00e
+<https://github.com/user-attachments/assets/f300280a-4597-40a3-b036-8f235fbee00e>
 
 🎬 英文版：[English intro](https://github.com/user-attachments/assets/1560dc0c-2c92-42b8-a42f-698848fb5878)
 
@@ -25,30 +25,31 @@ https://github.com/user-attachments/assets/f300280a-4597-40a3-b036-8f235fbee00e
 
 **sapper 是一个多 Agent 调度机制（harness），不是一个 Agent。** 它不绑定任何特定的 AI 模型或 CLI——你可以随意替换每个角色背后的 Agent 和模型：
 
-| 可以换什么 | 怎么换 | 举例 |
-|---|---|---|
-| **Agent CLI** | `nuwa spawn --agent <命令>` 或环境变量 | Claude Code / Codex / Code Buddy / DeepSeek / 任何交互式 CLI |
-| **模型** | `--model` 参数或 `SAPPER_MODEL` 环境变量 | GLM-5.3 / DeepSeek V4.1 Flash / Claude Sonnet / 任何模型 |
-| **角色组合** | 军规里自由定义 | 指挥官用一个模型、士兵用另一个、侦察兵用第三个 |
+| 可以换什么         | 怎么换                               | 举例                                                      |
+| ------------- | --------------------------------- | ------------------------------------------------------- |
+| **Agent CLI** | `nuwa spawn --agent <命令>` 或环境变量   | Claude Code / Codex / Code Buddy / DeepSeek / 任何交互式 CLI |
+| **模型**        | `--model` 参数或 `SAPPER_MODEL` 环境变量 | GLM-5.3 / DeepSeek V4.1 Flash / Claude Sonnet / 任何模型    |
+| **角色组合**      | 军规里自由定义                           | 指挥官用一个模型、士兵用另一个、侦察兵用第三个                                 |
 
 sapper 的价值不在任何单个 Agent，而在**组织多个 Agent 协同作战的机制**：调度、分工、通信、记忆、自愈——换掉所有 Agent 和模型，这套机制照常运转。
 
 **本项目为竞赛场景设计**（腾讯智能攻防赛 CTF）。如果你想在自己的场景（办公、研究、工程、任何长周期协作）用这套机制：
+
 - **从 [nvwabase · 女娲基座](https://github.com/N1nEmAn/nvwabase) 起步**——三能力齐备的通用底座，不带渗透军规，直接迭代出你自己的分工
 - **或者在本项目上改**——但要改的**不止是军规**，环境配置同样必须动：
   - `docker/commander/SKILL.md`（426 行军规）→ 换成你场景的策略
-  - `BENCHMARK_BASE_URL` 等平台环境变量 → 竞赛引擎开机预检会**硬校验**平台 API（所以只配模型 key、不配平台地址就会报 `BENCHMARK_BASE_URL is not set`）；脱离竞赛平台自用，需要自己提供/占位这套平台接口
+  - 平台环境变量 → 竞赛引擎开机预检会**硬校验**平台 API（所以只配模型 key、不配平台地址就会报 `BENCHMARK_BASE_URL is not set`）；脱离竞赛平台自用，需要自己提供/占位这套平台接口。本分支已内置第二种平台模式：`SAPPER_PLATFORM=ctfd`，用 cookie 连接 ctf.show 这类 CTFd 平台，见「六、快速开始」
   - 模型网关与密钥环境变量（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `SAPPER_MODEL` / `SAPPER_KEY_POOL`…）→ 换成你自己的模型服务
   - watchdog 的预算/死线、报告模板 → 按你的场景调整
 - 反正有 AI 嘛，可以灵活变化——改军规的军规也是让 AI 帮你写
 
 ### 这不是一把工具，是一棵树上的一颗果实
 
-**sapper 不是那棵树——它是树上的第一颗果实。**树是 [女娲基座](https://github.com/N1nEmAn/nvwabase) 与女娲测试的思想：造人、语言、历史三能力打底，给 AI 一条生存公理，看它能长出什么。
+**sapper 不是那棵树——它是树上的第一颗果实。**&#x6811;是 [女娲基座](https://github.com/N1nEmAn/nvwabase) 与女娲测试的思想：造人、语言、历史三能力打底，给 AI 一条生存公理，看它能长出什么。
 
 这颗果实最重要的性状是**可进化**：它的军规、编制与打法，全部来自「上一场战役的验尸，喂下一场的立法」——从比赛原版到渗透版，每一代都比上一代强。它被设计成可以一直长下去。
 
-所以开源它的意义，从来不只是多一把自主渗透工具。真正的邀请是：**在 sapper-v2 或女娲基座上，结出你自己的果实。**把军规换成办公协作、科研流水线、代码工程、任何长周期事业——你的场景，就是这棵树的下一颗果实。
+所以开源它的意义，从来不只是多一把自主渗透工具。真正的邀请是：**在 sapper-v2 或女娲基座上，结出你自己的果实。**&#x628A;军规换成办公协作、科研流水线、代码工程、任何长周期事业——你的场景，就是这棵树的下一颗果实。
 
 ---
 
@@ -62,7 +63,7 @@ sapper 不是一个更聪明的单 agent，而是一支会自己分工、交流�
 
 **女娲测试是 AGI 时代的新图灵测试。** 传统的图灵测试，今天的大模型已经可以通过；而女娲测试问的是另一个问题：
 
-> 给 AI 一条公理——**"生存是文明的第一需要；个体可以消亡，文明必须繁衍。"**
+> 给 AI 一条公理——**"生存是文明的第一需要；个体可以消亡，文明必须繁衍。"**  
 > 若它在此之上自己产生分工协作、形成一个**独立于人类的新势力**——一个能自己生存、自己繁衍的文明——则测试通过，如同图灵测试通过曾代表一个人工智能的诞生。
 
 它分为两个阶段：**初级阶段**，AI 尚不够聪明，需要人类提供若干基建（本项目的三样能力）；**高级阶段**，几乎无需人类介入。此外还有**第二公理**：遵守人类的伦理与法律——靠偷 token、入侵计算机繁衍下来的，不是真正的智能。
@@ -73,11 +74,11 @@ sapper，就是女娲基座在渗透场景的一次初级阶段实战。
 
 <p align="center"><img src="docs/assets/foundation-three-capabilities.jpg" alt="三能力基座：造人 / 语言 / 历史（事实意图图）" width="720"></p>
 
-| 能力 | 实现 | 文明对应物 |
-|---|---|---|
-| **造人** | 通过 tmux 打开新的 AI（像人敲下 `claude` 回车一样） | 生育 |
-| **语言** | 在彼此输入框里打字、回车 | 交谈 |
-| **历史** | 分层事实意图图（[nvwabase · 女娲基座](https://github.com/N1nEmAn/nvwabase)） | 石碑 |
+| 能力     | 实现                                                              | 文明对应物 |
+| ------ | --------------------------------------------------------------- | ----- |
+| **造人** | 通过 tmux 打开新的 AI（像人敲下 `claude` 回车一样）                             | 生育    |
+| **语言** | 在彼此输入框里打字、回车                                                    | 交谈    |
+| **历史** | 分层事实意图图（[nvwabase · 女娲基座](https://github.com/N1nEmAn/nvwabase)） | 石碑    |
 
 历史分三层：**标题 / 摘要 / 证据文档**——看标题知概况，需要时再下钻，像人查图书馆档案。这解决了单一字符串事实图的两个问题：一处错处处错，以及上下文的无谓损耗。
 
@@ -97,6 +98,7 @@ nvwabase status                          # 看板与可干前沿
 ```
 
 三个核心命令把任何 agent 变成文明的成员：
+
 - **`nvwabase fact "确认的观察"`**——外部记忆：AI 个体死了，图还在，继任者读图接岗
 - **`nvwabase intent --from f001 "想干什么"`**——工作单元：基于既有事实提出新意图
 - **`nvwabase dispatch reason`**——指挥官提议 / 执行者干活 / 验证者复核，结论全部回写图
@@ -136,11 +138,11 @@ nvwabase status                          # 看板与可干前沿
 
 <p align="center"><img src="docs/assets/token-comparison.jpg" alt="token 消耗对比：10 亿 vs 第二名 45 亿" width="720"></p>
 
-| 队伍 | 分数 | flag | token |
-|---|---|---|---|
-| **sapper-v2（我们）** | **80.18** | 85 | **10 亿** |
-| 第二名 | 79.29 | 85 | 45 亿 |
-| 前十其他队伍 | — | — | 15–45 亿 |
+| 队伍                | 分数        | flag | token    |
+| ----------------- | --------- | ---- | -------- |
+| **sapper-v2（我们）** | **80.18** | 85   | **10 亿** |
+| 第二名               | 79.29     | 85   | 45 亿     |
+| 前十其他队伍            | —         | —    | 15–45 亿  |
 
 **它自己发明的东西**（无一行预设代码）：
 
@@ -157,24 +159,141 @@ nvwabase status                          # 看板与可干前沿
 
 ## 六、快速开始
 
+两种用法：**本地 CLI**（只装一个命令，管理一张事实图）和 **Docker 军团**（完整形态：AI 指挥官 + 工作器 + 看门狗，自动打比赛）。
+
+### 6.1 本地 CLI（纯 Python 标准库，零依赖）
+
 ```bash
-bash install.sh                      # 符号链接 sapper CLI（纯标准库，零依赖）
+bash install.sh                      # 把 sapper 命令链接到 ~/.local/bin
 sapper setup --goal "assess http://target" --agents
 sapper status                        # 看板与前沿
 ```
 
-Docker 方式（军团完整形态）：
+### 6.2 Docker 军团：构建镜像
+
+**一键构建（推荐）**
 
 ```bash
-# 方式一：从源码构建
-docker build -f docker/Dockerfile.commander -t sapper:latest .
-
-# 方式二：下载预构建镜像（含完整 Kali 工具链 + sapper + 离线知识库，约 1.2GB）
-# → [Release v18-champion](https://github.com/N1nEmAn/sapper-v2/releases/tag/v18-champion)
-docker load < sapper-v18-mixed.tar.gz
+bash docker/build-all.sh
 ```
 
-环境变量配置见 [docker/ENV.md](docker/ENV.md)（模型网关 / key 池 / 预算）。
+PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1
+```
+
+**镜像是分三层叠起来的**，必须按顺序构建。你最终只会运行最上面那一个，下面两层是它的构建缓存层：
+
+| 顺序 | 构建文件                          | 镜像名                   | 这一层装了什么                                          |
+| -- | ----------------------------- | --------------------- | ------------------------------------------------ |
+| 1  | `docker/Dockerfile`           | `sapper-agent:latest` | Kali 系统、常用渗透工具、Python 工具包、sapper 本体代码            |
+| 2  | `docker/Dockerfile.tmux`      | `sapper-agent:tmux`   | 在第 1 层之上加 tmux，让多个 AI 能在各自窗口里并行工作                |
+| 3  | `docker/Dockerfile.commander` | `sapper:latest`       | 在第 2 层之上加 AI 指挥官、工作器、看门狗、更多工具和离线知识库。**实际运行的就是它** |
+
+手动构建时按同样的顺序执行：
+
+```bash
+docker build -f docker/Dockerfile            -t sapper-agent:latest .
+docker build -f docker/Dockerfile.tmux       -t sapper-agent:tmux   .
+docker build -f docker/Dockerfile.commander  -t sapper:latest       .
+```
+
+> 上游 Release 提供的预构建镜像（`sapper-v18-mixed.tar.gz`）不含本分支的 CTFd 适配，只适用于原 TSecBench 托管模式。要连接 ctf.show 这类平台，请按上面的方法从源码构建。
+
+### 6.3 Docker 军团：准备参数
+
+启动前需要准备四样东西：
+
+| 参数         | 怎么获取                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| **Cookie** | 在浏览器登录比赛平台，按 F12 打开开发者工具 → **Network** → 刷新页面 → 点任意一个请求 → 复制请求头里 `Cookie:` 后面的整串内容（形如 `session=xxxx`）      |
+| **模型网关地址** | 你的模型服务地址。**如果网关跑在你自己的电脑上，必须写成 `http://host.docker.internal:端口`**，不能写 `127.0.0.1`——容器里的 `127.0.0.1` 指的是容器自己 |
+| **模型 Key** | 模型网关对应的 API Key                                                                                            |
+| **模型名**    | 模型网关提供的模型 ID，如 `glm-5.3[1m]` 或 `cn:deepseek-v4-flash`                                                      |
+
+Cookie 有时效，过期后重新从浏览器复制一份即可。
+
+### 6.4 Docker 军团：启动
+
+**方式一：用启动脚本（推荐）**
+
+```bash
+CTF_COOKIE="session=xxxxxxxx" ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ctfd.sh
+```
+
+PowerShell：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session=xxxxxxxx" -AuthToken "你的Key"
+```
+
+脚本默认连接 `https://ctf.show`、网关 `http://host.docker.internal:7863`、总时长 470 分钟。其余参数（`-BaseUrl`、`-Gateway`、`-Model`、`-DataDir`、`-Minutes`、`-MaxWorkers`）见脚本开头的说明。每次运行脚本会先删除同名旧容器再新建。
+
+**方式二：直接用 docker run**
+
+Linux / macOS / Git Bash：
+
+```bash
+docker run -d --name sapper \
+           -v "$(pwd)/sapper-data:/work/runs" \
+           -e SAPPER_PLATFORM=ctfd \
+           -e CTF_BASE_URL=https://ctf.show \
+           -e CTF_COOKIE="session=xxxxxxxx" \
+           -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 \
+           -e ANTHROPIC_AUTH_TOKEN="你的Key" \
+           -e SAPPER_MODEL="cn:deepseek-v4-flash" \
+           sapper:latest
+```
+
+PowerShell 不支持用 `\` 换行，请写成一行：
+
+```powershell
+docker run -d --name sapper -v D:\sapper-data:/work/runs -e SAPPER_PLATFORM=ctfd -e CTF_BASE_URL=https://ctf.show -e CTF_COOKIE="session=xxxxxxxx" -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 -e ANTHROPIC_AUTH_TOKEN="你的Key" -e SAPPER_MODEL="cn:deepseek-v4-flash" sapper:latest
+```
+
+参数说明：
+
+- `-v 本机目录:/work/runs`：把容器里的数据目录映射到本机。加上它，删除容器后解题记录和日志仍然保留；不加则数据只存在于容器内部。
+- `SAPPER_PLATFORM=ctfd`：启用 CTFd 平台模式。不设置时走原来的 TSecBench 托管模式。
+- Linux 主机上的 Docker 默认不识别 `host.docker.internal`，需要在命令里追加 `--add-host=host.docker.internal:host-gateway`。
+
+启动后容器会先校验平台和模型配置，然后自动循环：拉取题目 → 启动靶机容器 → 解题 → 提交 flag → 关闭靶机容器，直到题目做完或时间预算用完。已解出的题目会通过平台上的解题状态跳过。
+
+### 6.5 查看运行情况
+
+```bash
+docker logs -f sapper                                     # 运行日志，指挥官每次刷新局面会打一行 heartbeat
+docker exec -it sapper tmux attach -t sapper-cmd          # 进入 tmux 查看各个 AI 窗口
+docker exec -it sapper /opt/sapper/docker/commander/worker.sh board   # 战况看板：每题的状态、flag 数、工作窗口
+```
+
+在 tmux 里先按 `Ctrl+b` 再按 `d` 即可退出，不影响运行。
+
+启动正常时，日志里会依次出现 `platform reachable`、`tmux session 'sapper-cmd' up`、`commander TUI launched`、`watchdog started`。
+
+### 6.6 停止、重启与清理
+
+```bash
+docker stop sapper        # 停止，容器和数据保留
+docker start sapper       # 再次启动
+docker rm -f sapper       # 删除容器（数据随之丢失，除非启动时加了 -v）
+docker cp sapper:/work/runs ./sapper-runs-backup   # 删除前先备份数据
+```
+
+### 6.7 常见问题
+
+| 现象                                                         | 原因                        | 处理                                                     |
+| ---------------------------------------------------------- | ------------------------- | ------------------------------------------------------ |
+| 构建时 `failed to fetch oauth token` / 连接 `auth.docker.io` 超时 | Docker 守护进程连不上 Docker Hub | 在 Docker Desktop 的 Settings → Resources → Proxies 配置代理 |
+| 容器启动报 `env: 'bash\r': No such file or directory`           | 脚本被转成了 Windows 换行符        | 执行 `git add --renormalize .` 后重新构建                     |
+| 日志里 `model CLI smoke test failed`                          | 多半是模型网关地址填成了 `127.0.0.1`  | 改成 `http://host.docker.internal:端口`，删除容器后重新运行          |
+| 日志里 `Claude Code doesn't recognize the model ...`          | 只是提示，不是错误                 | 可以忽略，冒烟测试返回 `model CLI ok` 即表示正常                       |
+| 日志里 `cannot reach .../api/v1/challenges` 或提示返回登录页          | Cookie 过期                 | 重新从浏览器复制 Cookie，删除容器后重新运行                              |
+| 日志里 `Request Too Fast!`                                    | 平台限制靶机启动频率                | 属正常现象，稍后自动重试                                           |
+| 看门狗打印的 `deadline` 时间像是已经过了                                 | 容器使用 UTC 时间，比北京时间晚 8 小时   | 无需处理；剩余时间以看板上的 `budget_left` 为准                        |
+
+环境变量的完整列表见 [docker/ENV.md](docker/ENV.md)（模型网关 / key 池 / 预算 / CTFd 端点覆盖）。
 
 单图操作 / 事实意图 CLI / 多题 sweep 全量命令见 [SKILL.md](SKILL.md)。
 
@@ -182,34 +301,26 @@ docker load < sapper-v18-mixed.tar.gz
 
 前几届优秀的渗透工具出过一些事。过去的脚本小子危害有限；有了 AI 之后，同样的工具在错误的人手里危害会大得多——**能力越大，责任越大**。
 
-我们提出**示踪剂（taggant）**机制的构想：在开源渗透 harness 中强耦合地嵌入标记——合法渗透时无害（IP/用户名泄露无所谓），非法渗透时信息会泄露给**受害者**、支撑溯源。敌手假设（高手拆解、栽赃）需要密码学层面的设计，这需要社区共建——我们能力有限，欢迎一起做，并可能在后续版本中尝试加入。
+我们提出**示踪剂（taggant）**&#x673A;制的构想：在开源渗透 harness 中强耦合地嵌入标记——合法渗透时无害（IP/用户名泄露无所谓），非法渗透时信息会泄露给**受害者**、支撑溯源。敌手假设（高手拆解、栽赃）需要密码学层面的设计，这需要社区共建——我们能力有限，欢迎一起做，并可能在后续版本中尝试加入。
 
 ## 社区
 
 作者在 [**LINUX DO**](https://linux.do) 社区获得成长，特此致谢。
 
-[![LINUX DO](https://img.shields.io/badge/LINUX.DO-社区-1E9FFF?style=flat-square)](https://linux.do)
+![LINUX DO](https://img.shields.io/badge/LINUX.DO-社区-1E9FFF?style=flat-square)
 
 ## Star 轨迹
 
-<p align="center">
-  <a href="https://star-history.com/#N1nEmAn/sapper-v2&Date">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=N1nEmAn/sapper-v2&type=Date" />
-      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=N1nEmAn/sapper-v2&type=Date" width="640" />
-    </picture>
-  </a>
+<p align="center">  
+  <a href="https://star-history.com/#N1nEmAn/sapper-v2\&Date">  
+    <picture>  
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=N1nEmAn/sapper-v2\&type=Date" />  
+      <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=N1nEmAn/sapper-v2\&type=Date" width="640" />  
+    </picture>  
+  </a>  
 </p>
 
 ## 八、路线图与致谢
 
 - **示踪剂共建**：去中心化签名 / 多通道冗余标记 / 防守方零密钥验证——欢迎 issue 讨论
 - **更多场景**：女娲基座不限于渗透。办公、研究、任何长周期协作场景，都值得在其上迭代——**接下来的仰望，由各位完成。**
-
-致谢：感谢 [淚笑的 Cairn](https://github.com/oritera/Cairn)——在"怎么给 AI 记历史"这个问题上，他们的做法给了我们很好的启发；感谢 TSecBench 与 GeekCon 提供的战场。
-
-<p align="center"><img src="docs/assets/ape-stargazing.jpg" alt="AI 猿人第一次仰望星空" width="480"></p>
-
-**作者**：N1nEmAn · 未知聚变实验室（VarFusion Lab）｜公众号：未知聚变
-
-**License**：MIT（附加 [DISCLAIMER.md](DISCLAIMER.md)）

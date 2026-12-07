@@ -50,13 +50,21 @@ NOW() { date +%s; }
 
 declare -A mode restarts enter_tries mission_restarts last_activity placeholder_since cooldown_log
 
-# ---- arena helper (verbatim from tmux-drive.sh) ------------------------------
+# ---- arena helper (platform-aware: SAPPER_PLATFORM=ctfd loads the CTFd
+#      cookie-auth client, otherwise the TSecBench token client) ----------------
 arena() {
   python3 - "$@" <<'PYEOF2'
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("arena", "/opt/sapper/lib/arena.py")
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-c = m.ArenaClient.load(None)
+import importlib.util, json, os, sys
+if os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower() == "ctfd":
+    spec = importlib.util.spec_from_file_location(
+        "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.CTFdClient.load(None)
+else:
+    spec = importlib.util.spec_from_file_location(
+        "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.ArenaClient.load(None)
 op = sys.argv[1]
 if op == "list":
     print(json.dumps(c.list_challenges()))
@@ -187,10 +195,18 @@ finish_flags() {  # finish_flags <code>
 import glob, json, os, sys, importlib.util
 code = sys.argv[1]
 root = os.environ.get("SAPPER_ROOT", "/work/runs")
-spec = importlib.util.spec_from_file_location("arena", "/opt/sapper/lib/arena.py")
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+if os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower() == "ctfd":
+    spec = importlib.util.spec_from_file_location(
+        "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.CTFdClient.load
+else:
+    spec = importlib.util.spec_from_file_location(
+        "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.ArenaClient.load
 try:
-    client = m.ArenaClient.load(None)
+    client = load_client(None)
 except Exception as exc:
     print(f"[finish] {code}: no arena ({exc})"); sys.exit(0)
 for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
@@ -268,7 +284,11 @@ sync_session_env() {  # tmux panes inherit the SESSION environment, NOT this
                       # re-triggers the quota error forever.
   local k v
   for k in PATH ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN SAPPER_MODEL \
-           SAPPER_MODEL_FLASH BENCHMARK_BASE_URL BENCHMARK_TOKEN; do
+           SAPPER_MODEL_FLASH SAPPER_PLATFORM \
+           BENCHMARK_BASE_URL BENCHMARK_TOKEN \
+           CTF_BASE_URL CTF_COOKIE CTF_PATH_LIST CTF_PATH_DETAIL \
+           CTF_PATH_ATTEMPT CTF_PATH_INSTANCE CTF_PATH_NONCE_PAGE \
+           CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S; do
     v=${!k:-}
     [[ -n "$v" ]] && tmux set-environment -t "$SESSION" "$k" "$v" >/dev/null 2>&1 || true
   done

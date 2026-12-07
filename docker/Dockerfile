@@ -75,7 +75,10 @@ RUN npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claud
 # --- python extras ----------------------------------------------------------
 RUN pip3 install --no-cache-dir --break-system-packages \
         requests pyjwt "unicorn==2.0.1.post1" pwntools \
-        pycryptodome sympy ROPgadget ropper
+        pycryptodome sympy ROPgadget
+# ropper is NOT installed: its dependency filebytes 0.10.2 cannot build on
+# Python >= 3.12 (ast.Str removed) and kali-rolling now ships 3.14.
+# ROPgadget covers the gadget-search use case.
 # heavy/compiled extras: failure here must not kill the build (kb mentions them
 # as optional; stdlib+sympy covers most crypto)
 RUN pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \

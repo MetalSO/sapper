@@ -1717,27 +1717,63 @@ def cmd_hint(args) -> int:
 # --------------------------------------------------------------------------- #
 # flag ledger — record/dedupe/submit flags; shared arena loader
 # --------------------------------------------------------------------------- #
-def _load_arena_module():
+def _load_lib_module(name: str):
+    """Load a stdlib-only sibling module from lib/ and rebind its ArenaError
+    as an FGError subclass.
+
+    The sibling modules (arena.py / ctfd.py) must stay stdlib-only, so their
+    ArenaError cannot subclass FGError at definition time — yet every
+    bench/auto caller guards with `except FGError`, and an uncaught
+    ArenaError kills the whole loop (seen live: HTTP 409 "max active
+    challenge instances" crashed bench). Rebinding after exec works because
+    raising sites resolve the name through module globals; inheriting the
+    original class keeps its custom __init__ (code/status/detail) intact.
+    """
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "_sapper_arena", Path(__file__).resolve().parent / "arena.py"
+        f"_sapper_{name}", Path(__file__).resolve().parent / f"{name}.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # arena.py must stay stdlib-only, so its ArenaError cannot subclass
-    # FGError at definition time — yet every bench/auto caller guards with
-    # `except FGError`, and an uncaught ArenaError kills the whole loop
-    # (seen live: HTTP 409 "max active challenge instances" crashed bench).
-    # Rebind it as a direct FGError subclass after exec: raising sites
-    # resolve the name through module globals, so this takes effect
-    # immediately, and inheriting the original class keeps its custom
-    # __init__ (code/status/detail) and zero-arg super() closure intact.
     module.ArenaError = type("ArenaError", (FGError, module.ArenaError), {})
     return module
 
 
+def _load_arena_module():
+    return _load_lib_module("arena")
+
+
+def _load_ctfd_module():
+    return _load_lib_module("ctfd")
+
+
+def _platform_for(store_root: Path) -> str:
+    """Platform selection: env SAPPER_PLATFORM > .sapper/arena.json
+    "platform" field > "tsecbench" (backward compatible default)."""
+    env = os.environ.get("SAPPER_PLATFORM")
+    if env and env.strip():
+        return env.strip().lower()
+    cfg_path = store_root / "arena.json"
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            plat = cfg.get("platform")
+            if isinstance(plat, str) and plat.strip():
+                return plat.strip().lower()
+        except (json.JSONDecodeError, OSError):
+            pass
+    return "tsecbench"
+
+
 def _arena_client(store: Store):
+    platform = _platform_for(store.root)
+    if platform == "ctfd":
+        ctfd = _load_ctfd_module()
+        try:
+            return ctfd.CTFdClient.load(store.root)
+        except ctfd.ArenaError as exc:
+            raise FGError(str(exc)) from exc
     arena = _load_arena_module()
     try:
         return arena.ArenaClient.load(store.root)
@@ -1810,8 +1846,8 @@ def cmd_arena(args) -> int:
         if path.exists():
             raise FGError(f"arena config already exists: {path}")
         written = arena.ArenaClient.write_template(store.root)
-        print(f"wrote {written} — fill in the official API base_url/endpoints, "
-              f"then export SAPPER_ARENA_TOKEN")
+        print(f"wrote {written} — set \"platform\" (tsecbench|ctfd) and fill in "
+              f"the matching credentials (env vars take precedence)")
         return 0
     store.require()
     client = _arena_client(store)
@@ -1825,8 +1861,9 @@ def cmd_arena(args) -> int:
     elif action == "submit":
         reply = client.submit_flag(args.challenge_id, args.flag)
     elif action == "hint":
-        print("sapper: note — official rules deduct score for hints (-10%); "
-              "only ask when genuinely stuck", file=sys.stderr)
+        if _platform_for(store.root) == "tsecbench":
+            print("sapper: note — official rules deduct score for hints (-10%); "
+                  "only ask when genuinely stuck", file=sys.stderr)
         reply = client.get_hint(args.challenge_id)
     else:
         raise FGError(f"unknown arena action {action!r}")
@@ -1953,7 +1990,7 @@ def _bench_prepare_graph(store: Store, challenge: dict, started: dict,
                            kind=kind, data=data)
 
     add("note", "题目描述", f"challenge {challenge.get('unique_code')}: "
-        f"{challenge.get('description') or '(no description)'}",
+        f"{started.get('description') or challenge.get('description') or '(no description)'}",
         {"challenge": str(challenge.get("unique_code")), "difficulty": str(challenge.get("difficulty"))})
     for addr in container_addrs:
         add("host", "靶标", f"target container address {addr}",

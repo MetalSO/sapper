@@ -1,4 +1,17 @@
-# TSecBench 托管模式配置清单（王座协议线上赛）
+# 环境变量与运行配置
+
+两种平台模式，由 `SAPPER_PLATFORM` 选择：
+
+| 模式 | 取值 | 平台凭据 | 说明 |
+|---|---|---|---|
+| TSecBench 托管模式（默认） | 不设置或 `tsecbench` | `BENCHMARK_BASE_URL` / `BENCHMARK_TOKEN`（平台自动注入） | 见第一、二节 |
+| CTFd 平台模式 | `ctfd` | `CTF_BASE_URL` / `CTF_COOKIE`（自己填写） | 见第三节，完整操作步骤见 README「六、快速开始」 |
+
+两种模式共用模型网关配置（第二节）和预算参数。所有变量都通过 `docker run -e` 在**运行时**传入，不要写进镜像。
+
+---
+
+# 第一部分：TSecBench 托管模式配置清单（王座协议线上赛）
 
 正式赛规则要点（2026-10-17 00:00 — 10-18 23:59）：
 
@@ -43,18 +56,95 @@
 | `SAPPER_MAX_STEPS` | `10` | 每题每轮最多 reason 轮数 |
 | `SAPPER_RETRY_MODEL` | `3` | 模型调用失败重试次数（10s/20s/40s 退避） |
 | `SAPPER_VERIFY` | 不设 | 设为 `1` 才开启核验者（费 token，正式赛默认不开） |
+| `SAPPER_MAX_WORKERS` | `8` | 同时工作的 AI 窗口上限 |
+| `SAPPER_STALL_SECONDS` | `600` | 工作窗口多久没有新输出算"停滞"，仅用于看板提示，不会触发重启 |
 
-## 三、容器启动流程
+> 以上预算与窗口参数在 CTFd 模式下同样生效。
 
-1. 校验 `BENCHMARK_*` 与模型网关环境变量，缺失立刻 FATAL（日志可见）
-2. 平台 API 连通性探测 + 模型 CLI 冒烟测试
-3. `sapper bench --minutes 470`：对每个未完成题目循环
-   `start → 建图（题目描述/靶标地址按不可信数据录入）→ auto 自主解题
-   → 提交已记录未提交的 flag（正确/错误都回写）→ close`
-   一轮做不完全部题就再来一轮，直到全部完成或 470 分钟用尽
-4. 非特权用户运行（Claude Code 拒绝 root 下跳权限确认）；密钥全走环境变量，镜像不含任何密钥/题目记忆
+# 第二部分：CTFd 平台模式（如 ctf.show，cookie 鉴权）
 
-## 四、一次机会的检查单（提交前自查）
+面向标准 CTFd 部署（ctf.show 等）的二开模式：`SAPPER_PLATFORM=ctfd`。与托管模式不同，凭据不是 `BENCHMARK_TOKEN` 请求头，而是登录后的会话 cookie；动态靶机容器由 ctfd-whale 插件接口拉起。
+
+## 一、启动
+
+最省事的办法是用启动脚本（会自动删除同名旧容器）：
+
+```bash
+CTF_COOKIE="session=xxxxxxxx" ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ctfd.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session=xxxxxxxx" -AuthToken "你的Key"
+```
+
+也可以直接 `docker run`。Linux / macOS / Git Bash：
+
+```bash
+docker run -d --name sapper \
+           -v "$(pwd)/sapper-data:/work/runs" \
+           -e SAPPER_PLATFORM=ctfd \
+           -e CTF_BASE_URL=https://ctf.show \
+           -e CTF_COOKIE="session=xxxxxxxx" \
+           -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 \
+           -e ANTHROPIC_AUTH_TOKEN="你的Key" \
+           -e SAPPER_MODEL="cn:deepseek-v4-flash" \
+           sapper:latest
+```
+
+PowerShell 不支持用 `\` 换行，请写成一行：
+
+```powershell
+docker run -d --name sapper -v D:\sapper-data:/work/runs -e SAPPER_PLATFORM=ctfd -e CTF_BASE_URL=https://ctf.show -e CTF_COOKIE="session=xxxxxxxx" -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 -e ANTHROPIC_AUTH_TOKEN="你的Key" -e SAPPER_MODEL="cn:deepseek-v4-flash" sapper:latest
+```
+
+三点注意：
+
+- **网关地址是在容器内部使用的。** 网关跑在你自己电脑上时，地址必须写 `http://host.docker.internal:端口`，写 `127.0.0.1` 会连到容器自己。Linux 主机上的 Docker 需要额外加 `--add-host=host.docker.internal:host-gateway`。
+- **`-v` 用于保存数据。** 容器的解题记录和日志都在 `/work/runs`。加 `-v 本机目录:/work/runs` 后，删除容器数据仍在；不加则删除容器即丢失。
+- **模型名要加引号。** 形如 `glm-5.3[1m]` 的模型名含方括号，不加引号可能被错误解析。
+
+## 二、必需的变量
+
+| KEY | 说明 |
+|---|---|
+| `SAPPER_PLATFORM` | 设为 `ctfd` 启用本模式；不设或 `tsecbench` 走原托管模式 |
+| `CTF_BASE_URL` | 平台基址（如 `https://ctf.show`） |
+| `CTF_COOKIE` | 完整 Cookie 头字符串（如 `session=...`）。获取方式：浏览器登录后按 F12 → Network → 刷新 → 任选一个请求 → 复制请求头里 `Cookie:` 后面的整串内容 |
+| `ANTHROPIC_BASE_URL` | 模型网关地址，见上面的注意事项 |
+| `ANTHROPIC_AUTH_TOKEN` | 模型网关的 Key |
+
+Cookie 有时效。过期后日志会出现 `cannot reach .../api/v1/challenges` 或提示返回了登录页，重新复制一份 Cookie、删除容器再运行即可。
+
+## 三、可选的端点覆盖
+
+不同 CTFd 版本和插件的接口路径不同。下面的默认值已在 ctf.show 上实测可用，一般不需要改：
+
+| KEY | 默认 | 说明 |
+|---|---|---|
+| `CTF_PATH_LIST` | `/api/v1/challenges` | 题目列表 |
+| `CTF_PATH_DETAIL` | `/api/v1/challenges/{id}` | 题目详情（含描述/连接信息） |
+| `CTF_PATH_ATTEMPT` | `/api/v1/challenges/attempt` | flag 提交 |
+| `CTF_PATH_INSTANCE` | `/api/v1/plugins/ctfd-whale/container` | 靶机容器（GET 状态 / POST 启动 / DELETE 销毁） |
+| `CTF_DYNAMIC_TYPES` | `dynamic_docker` | 需要启动实例的题目类型（逗号分隔） |
+| `CTF_INSTANCE_WAIT_S` | `30` | 启动实例后等待地址就绪的秒数上限 |
+| `CTF_LIST_DETAILS` | `100` | 题目数不超过该值时，列表会顺带拉取每题详情；超过则跳过，启动某题时再单独取 |
+
+## 四、工作方式
+
+- cookie 鉴权；提交类请求会自动带上从平台页面取得的 CSRF 校验值。
+- 静态题从题目描述里提取连接地址；动态题通过靶机接口启动容器，并把返回的地址整理成 `主机:端口` 的形式。
+- flag 由解题 AI 即时提交；时间预算用尽时，看门狗会把还没提交的 flag 再统一提交一次，并关闭所有靶机容器。
+- 平台上已解出的题目会被跳过。
+- 日志不会输出 Cookie 内容，只记录其长度。
+
+# 第三部分：容器启动流程（两种模式通用）
+
+1. 校验平台凭据（ctfd 模式查 `CTF_*`，否则查 `BENCHMARK_*`）与模型网关环境变量，缺失立刻退出并在日志里说明原因
+2. 平台连通性探测，以及一次模型调用的冒烟测试
+3. 启动 AI 指挥官和看门狗。指挥官按军规循环工作：查看战况看板 → 决定做哪道题 → 为该题启动靶机容器并派出解题 AI → 提交 flag → 关闭靶机容器；时间预算用尽时由看门狗统一收尾
+4. 以非特权用户运行；密钥全部来自环境变量，镜像本身不含任何密钥或解题记录
+
+# 第四部分：一次机会的检查单（提交前自查）
 
 - [ ] 用**其他题集**（如 Tsecbench v1 公开集）跑过完整托管评测，`correct_flag_count` 有增长
 - [ ] 镜像内 `sapper --version`、`sapper bench --help` 正常

@@ -1,0 +1,68 @@
+# run-ctfd.ps1 - start the sapper legion against a CTFd-style platform (cookie auth).
+#
+#   powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session=..." -AuthToken "sk-..."
+#
+# -CtfCookie    the Cookie header of a logged-in browser session, e.g. "session=..."
+# -AuthToken    the API key of your model gateway
+# -BaseUrl      platform base URL (default https://ctf.show)
+# -Gateway      model gateway URL. It is used INSIDE the container: a gateway running on your
+#               own machine must be addressed as http://host.docker.internal:PORT, never 127.0.0.1
+# -Model        model id, e.g. "glm-5.3[1m]" or "cn:deepseek-v4-flash" (default: the image default)
+# -DataDir      host directory mapped to /work/runs (keeps graphs and logs after the container is removed)
+# -Minutes      total time budget in minutes (default 470)
+# -MaxWorkers   max concurrent AI worker panes (default 8)
+param(
+    [Parameter(Mandatory = $true)][string]$CtfCookie,
+    [Parameter(Mandatory = $true)][string]$AuthToken,
+    [string]$BaseUrl = "https://ctf.show",
+    [string]$Gateway = "http://host.docker.internal:7863",
+    [string]$Model = "",
+    [string]$DataDir = "",
+    [int]$Minutes = 470,
+    [int]$MaxWorkers = 8,
+    [string]$Name = "sapper",
+    [string]$Image = "sapper:latest"
+)
+
+$ErrorActionPreference = "Stop"
+
+docker info 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "run-ctfd: Docker is not running (start Docker Desktop first)"
+    exit 1
+}
+docker image inspect $Image 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "run-ctfd: image $Image not found - build it first: powershell -ExecutionPolicy Bypass -File docker\build-all.ps1"
+    exit 1
+}
+
+docker rm -f $Name 2>$null | Out-Null
+
+$runArgs = @("run", "-d", "--name", $Name)
+if ($DataDir -ne "") {
+    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    $runArgs += @("-v", "$($DataDir):/work/runs")
+}
+$runArgs += @(
+    "-e", "SAPPER_PLATFORM=ctfd",
+    "-e", "CTF_BASE_URL=$BaseUrl",
+    "-e", "CTF_COOKIE=$CtfCookie",
+    "-e", "ANTHROPIC_BASE_URL=$Gateway",
+    "-e", "ANTHROPIC_AUTH_TOKEN=$AuthToken",
+    "-e", "SAPPER_TOTAL_MINUTES=$Minutes",
+    "-e", "SAPPER_MAX_WORKERS=$MaxWorkers"
+)
+if ($Model -ne "") { $runArgs += @("-e", "SAPPER_MODEL=$Model") }
+$runArgs += $Image
+
+docker @runArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host "==> started container '$Name'"
+Write-Host "    platform = $BaseUrl   gateway = $Gateway   budget = ${Minutes}m"
+Write-Host "    follow the logs : docker logs -f $Name"
+Write-Host "    watch the panes : docker exec -it $Name tmux attach -t sapper-cmd   (detach: Ctrl-b d)"
+Write-Host "    war board       : docker exec -it $Name /opt/sapper/docker/commander/worker.sh board"
+Write-Host "    stop            : docker stop $Name        (data kept; docker start $Name resumes)"
+Write-Host "    remove          : docker rm -f $Name      (data lost unless -DataDir was given)"

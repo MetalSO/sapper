@@ -58,14 +58,22 @@ is_code() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*$ ]]; }
 window_exists() { tmux list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx -- "$1"; }
 
 # ---- arena helper (verbatim from tmux-drive.sh; module path env-overridable
-#      for host-side testing — in-image default is identical) ------------------
+#      for host-side testing — in-image default is identical). Platform-aware:
+#      SAPPER_PLATFORM=ctfd loads the CTFd cookie-auth client instead. --------
 arena() {
   python3 - "$@" <<'PYEOF2'
 import importlib.util, json, os, sys
-spec = importlib.util.spec_from_file_location(
-    "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-c = m.ArenaClient.load(None)
+platform = os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower()
+if platform == "ctfd":
+    spec = importlib.util.spec_from_file_location(
+        "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.CTFdClient.load(None)
+else:
+    spec = importlib.util.spec_from_file_location(
+        "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.ArenaClient.load(None)
 op = sys.argv[1]
 if op == "list":
     print(json.dumps(c.list_challenges()))
@@ -83,11 +91,19 @@ finish_flags() {  # finish_flags <code>
 import glob, json, os, sys, importlib.util
 code = sys.argv[1]
 root = os.environ.get("SAPPER_ROOT", "/work/runs")
-spec = importlib.util.spec_from_file_location(
-    "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
-m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+platform = os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower()
+if platform == "ctfd":
+    spec = importlib.util.spec_from_file_location(
+        "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.CTFdClient.load
+else:
+    spec = importlib.util.spec_from_file_location(
+        "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.ArenaClient.load
 try:
-    client = m.ArenaClient.load(None)
+    client = load_client(None)
 except Exception as exc:
     print(f"[finish] {code}: no arena ({exc})"); sys.exit(0)
 for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
@@ -160,7 +176,11 @@ sync_session_env() {  # tmux new-window inherits the SESSION environment, not th
                       # PATH so the panes see the same tooling as the commander.
   local k v
   for k in PATH ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN SAPPER_MODEL \
-           SAPPER_MODEL_FLASH BENCHMARK_BASE_URL BENCHMARK_TOKEN; do
+           SAPPER_MODEL_FLASH SAPPER_PLATFORM \
+           BENCHMARK_BASE_URL BENCHMARK_TOKEN \
+           CTF_BASE_URL CTF_COOKIE CTF_PATH_LIST CTF_PATH_DETAIL \
+           CTF_PATH_ATTEMPT CTF_PATH_INSTANCE CTF_PATH_NONCE_PAGE \
+           CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S; do
     v=${!k:-}
     [[ -n "$v" ]] && tmux set-environment -t "$SESSION" "$k" "$v" >/dev/null 2>&1 || true
   done
@@ -240,8 +260,13 @@ close_instance() {  # close_instance <code> — finish_challenge pattern: flags 
 }
 
 general_mission() {  # general_mission <code> <addrs> — smart worker allowed to hire -p squads
-  local code=$1 addrs=$2
-  printf '%s' "You are a GENERAL (senior operator) on challenge $code. Think DEEPLY — you have the biggest brain on this challenge, use it: plan the full attack chain before executing, reason step by step. Targets: ${addrs}. You solve the challenge yourself AND you may hire one-shot squads for bounded chores: run /opt/sapper/docker/commander/worker.sh spawn $code --p --minutes 5 --mission \"<chore: recon sweep / verify a guess / fuzz one endpoint>\" — the squad runs ~5 min, prints results in its pane, then goes idle: peek its pane (worker.sh peek <pane> 120), harvest, and kill it (worker.sh kill <pane>). Squads share this challenge's fact graph — tell them to read it first. Caps: panes are limited (a spawn failing with exit 4 means wait or fire a squad); keep at most 2 squads at a time; never let a squad idle long after it finishes. Record findings as facts, capture EVERY flag and IMMEDIATELY run sapper flag \"flag{...}\" -c $code --submit. Communication with your commander: [HELP]/[REPORT] notes in the graph as usual. Work fully autonomously; reply DONE only when the challenge is finished. Flag submission: primary is sapper flag VALUE -c $code --submit; if that command errors, submit by direct POST to the platform endpoint $BENCHMARK_BASE_URL/openapi/v1/challenges/submit with a JSON body containing unique_code and flag fields plus header BENCHMARK_TOKEN from env — write the one-liner yourself with urllib or curl; both routes count."
+  local code=$1 addrs=$2 fallback
+  if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ctfd" ]]; then
+    fallback="if that command errors, submit by running a python3 one-liner that loads the CTFd client: importlib.util.spec_from_file_location('ctfd', '/opt/sapper/lib/ctfd.py'), exec it, then CTFdClient.load(None).submit_flag('$code', flag)"
+  else
+    fallback="if that command errors, submit by direct POST to the platform endpoint $BENCHMARK_BASE_URL/openapi/v1/challenges/submit with a JSON body containing unique_code and flag fields plus header BENCHMARK_TOKEN from env — write the one-liner yourself with urllib or curl"
+  fi
+  printf '%s' "You are a GENERAL (senior operator) on challenge $code. Think DEEPLY — you have the biggest brain on this challenge, use it: plan the full attack chain before executing, reason step by step. Targets: ${addrs}. You solve the challenge yourself AND you may hire one-shot squads for bounded chores: run /opt/sapper/docker/commander/worker.sh spawn $code --p --minutes 5 --mission \"<chore: recon sweep / verify a guess / fuzz one endpoint>\" — the squad runs ~5 min, prints results in its pane, then goes idle: peek its pane (worker.sh peek <pane> 120), harvest, and kill it (worker.sh kill <pane>). Squads share this challenge's fact graph — tell them to read it first. Caps: panes are limited (a spawn failing with exit 4 means wait or fire a squad); keep at most 2 squads at a time; never let a squad idle long after it finishes. Record findings as facts, capture EVERY flag and IMMEDIATELY run sapper flag \"flag{...}\" -c $code --submit. Communication with your commander: [HELP]/[REPORT] notes in the graph as usual. Work fully autonomously; reply DONE only when the challenge is finished. Flag submission: primary is sapper flag VALUE -c $code --submit; $fallback — both routes count."
 }
 
 default_mission() {  # default_mission <code> <addrs> <primary 0|1>
