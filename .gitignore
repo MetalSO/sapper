@@ -31,5 +31,4 @@ PREP-INTERVIEW.md
 docker/ENV-COMMANDER.md
 COMMANDER-HANDOVER.md
 
-# Local regression tests — kept on disk, not tracked in git
-tests/
+# Tests are tracked in git (tests/).

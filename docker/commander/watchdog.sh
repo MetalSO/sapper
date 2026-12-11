@@ -14,10 +14,11 @@
 #   5. TUI worker DRIVE_PANE_EXITED -> auto-relaunch with cwd-scoped --continue,
 #      max 3/pane (restarts map), budget-independent. -p worker exit = normal
 #      completion: pane left for the commander (peek + worker.sh kill).
-#   6. global deadline (SAPPER_TOTAL_MINUTES from script start) -> C-c all
+#   6. global deadline (persisted in $ROOT/.deadline, born once at campaign
+#      start, NEVER extended by watchdog/entrypoint restarts) -> C-c all
 #      worker panes, finish_flags for EVERY code with a graph, arena close
-#      every open instance, log summary, exit 0 (failsafe finish when the
-#      commander is dead at the buzzer).
+#      ONLY the instances this run registered in $INSTANCE_DIR, log summary,
+#      exit 0 (failsafe finish when the commander is dead at the buzzer).
 #   7. worker TUI stall -> deliberately NOTHING (nudging is the commander's job).
 #
 # Explicitly NOT here (zero strategy): challenge selection, spawning new
@@ -39,13 +40,23 @@ STALL_SECONDS="${SAPPER_STALL_SECONDS:-600}"
 SESSION=sapper-cmd
 CMD_HOME="$ROOT/commander-home"
 PANE_ENV_DIR="$ROOT/pane-env"
+INSTANCE_DIR="$ROOT/.instances"   # live-instance ledger: one JSON per started instance
 SKILL_PATH=/opt/sapper/docker/commander/SKILL.md
 MAX_RESTARTS=3          # per TUI worker pane (SPEC unit 2 #5)
-mkdir -p "$ROOT" "$CMD_HOME" "$PANE_ENV_DIR"
+mkdir -p "$ROOT" "$CMD_HOME" "$PANE_ENV_DIR" "$INSTANCE_DIR"
 # stdout only: the entrypoint nohup-redirects us into drive.log (tee here
 # double-writes every line — observed in the sim log)
 log() { printf '[watch] %s\n' "$*"; }
-END_AT=$(( $(date +%s) + TOTAL_MIN * 60 ))
+# War clock: born ONCE (entrypoint creates it on first boot). A watchdog
+# (re)start only READS $ROOT/.deadline — never hands itself a fresh budget.
+# Missing/corrupt (legacy runs) => create with noclobber, first writer wins.
+END_AT=$(cat "$ROOT/.deadline" 2>/dev/null || true)
+if [[ ! "$END_AT" =~ ^[0-9]+$ ]]; then
+  cand=$(( $(date +%s) + TOTAL_MIN * 60 ))
+  ( set -o noclobber; printf '%s\n' "$cand" > "$ROOT/.deadline" ) 2>/dev/null || true
+  END_AT=$(cat "$ROOT/.deadline" 2>/dev/null || true)
+  [[ "$END_AT" =~ ^[0-9]+$ ]] || { END_AT=$cand; printf '%s\n' "$END_AT" > "$ROOT/.deadline"; }
+fi
 NOW() { date +%s; }
 
 declare -A mode restarts enter_tries mission_restarts last_activity placeholder_since cooldown_log
@@ -193,6 +204,23 @@ RATELIMIT_RE='每分钟|分钟级|rate.?limit|too many requests|429|1302|1311|13
 finish_flags() {  # finish_flags <code>
   python3 - "$1" <<'PYFIN'
 import glob, json, os, sys, importlib.util
+import fcntl, tempfile
+
+def save_fact(fact, path):
+    # serialized + atomic: flock a sibling lock, write tmp, os.replace.
+    # A bare json.dump(path, "w") can tear the file when the watchdog and a
+    # worker sweep the same graph concurrently.
+    lock = open(path + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp.")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(fact, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
 code = sys.argv[1]
 root = os.environ.get("SAPPER_ROOT", "/work/runs")
 if os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower() == "ctfd":
@@ -221,18 +249,40 @@ for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
         continue
     try:
         r = client.submit_flag(code, data["value"])
-        fact["data"]["status"] = "submitted" if r.get("correct") else "rejected"
-        json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
-        print(f"[finish] {code}: submit {data['value'][:24]}… correct={r.get('correct')}")
+        # unified verdict (same rule as lib/sapper.py _submit_verdict):
+        # explicit correct -> submitted; explicit incorrect -> rejected;
+        # anything ambiguous -> leave 'recorded' so the next sweep retries
+        v = None
+        st = r.get("status") if isinstance(r, dict) else None
+        if isinstance(st, str):
+            s = st.strip().lower()
+            if s in ("correct", "already_correct"):
+                v = "submitted"
+            elif s in ("incorrect", "wrong", "invalid"):
+                v = "rejected"
+        elif isinstance(r, dict) and r.get("correct") is True:
+            v = "submitted"
+        elif isinstance(st, int):
+            v = "submitted" if st == 200 else "rejected"
+        elif isinstance(r, dict) and r.get("correct") is False:
+            v = "rejected"
+        if v is None:
+            print(f"[finish] {code}: unclear reply — kept recorded "
+                  f"({data['value'][:24]}…)")
+            continue
+        fact["data"]["status"] = v
+        save_fact(fact, path)
+        print(f"[finish] {code}: submit {data['value'][:24]}… -> {v}")
     except Exception as exc:
         msg = str(exc)
-        if "already" in msg.lower() or "409" in msg:
+        if getattr(exc, "status", None) == 409 or "already" in msg.lower():
             # duplicate submit = the flag WAS accepted earlier: absorb it
             fact["data"]["status"] = "submitted"
-            json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
+            save_fact(fact, path)
             print(f"[finish] {code}: already submitted — marked ({data['value'][:20]}…)")
         else:
-            print(f"[finish] {code}: submit failed ({exc})")
+            # transport failure: leave 'recorded' so the next sweep retries
+            print(f"[finish] {code}: submit failed (kept recorded) ({exc})")
 PYFIN
 }
 
@@ -461,17 +511,19 @@ finish_all() {  # SPEC unit 2 #6 — global deadline failsafe
     log "$code: deadline finish_flags"
     finish_flags "$code" 2>&1 | tee -a "$LOG"
   done
-  # close every open platform instance (409/other errors must never crash us)
-  for code in $(arena list 2>>"$LOG" | python3 -c '
-import json,sys
-try: items=json.load(sys.stdin)
-except Exception: sys.exit(0)
-for c in items:
-    if isinstance(c,dict) and not c.get("is_completed"): print(c["unique_code"])' 2>/dev/null); do
-    if arena close "$code" >/dev/null 2>&1; then
-      log "$code: instance closed"; n_closed=$((n_closed+1))
+  # close ONLY the instances this run registered (worker.sh spawn keeps one
+  # JSON file per live instance in INSTANCE_DIR). Never sweep the platform's
+  # challenge list — CTFd hosts thousands of challenges and closing every
+  # unfinished one is a request storm against challenges we never started.
+  local f reg
+  for f in "$INSTANCE_DIR"/*.json; do
+    [[ -e "$f" ]] || continue
+    reg=$(basename "$f" .json)
+    if arena close "$reg" >/dev/null 2>&1; then
+      rm -f "$f"   # deregister only on a confirmed close
+      log "$reg: instance closed"; n_closed=$((n_closed+1))
     else
-      log "$code: instance close failed (ignored)"
+      log "$reg: instance close failed (registration kept for manual retry)"
     fi
   done
   log "watchdog complete: graphs_finished=$n_codes instances_closed=$n_closed model=$MODEL"
@@ -484,7 +536,8 @@ import json,sys
 try: print(len([p for p in json.load(sys.stdin) if isinstance(p,dict) and p.get("token")]))
 except Exception: print(0)' 2>/dev/null || echo 0)
 log "watchdog start: root=$ROOT session=$SESSION cmd_home=$CMD_HOME"
-printf '%s\n' "$END_AT" > "$ROOT/.deadline"   # board reads this: budget_left heartbeat
+# .deadline already exists (read/created above) — do NOT rewrite it here:
+# overwriting would extend the war budget on every watchdog respawn.
 log "env: model=$MODEL total=${TOTAL_MIN}m max_workers=$MAX_WORKERS stall=${STALL_SECONDS}s(informational) keys=$keys"
 log "env: benchmark=${BENCHMARK_BASE_URL:-unset} gateway=${ANTHROPIC_BASE_URL:-unset} deadline=$(date -d "@$END_AT" '+%F %T' 2>/dev/null || echo "in ${TOTAL_MIN}m")"
 

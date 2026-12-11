@@ -57,6 +57,21 @@ JSON
 
 # ---- 3. campaign home + per-cwd trust preset -------------------------------
 mkdir -p "$ROOT" "$CMD_HOME/.claude"
+
+# ---- war clock: born ONCE, never extended by restarts ------------------------
+# The first creator of $ROOT/.deadline wins; every later entrypoint/watchdog
+# start only READS it (noclobber => concurrent creators converge on the first
+# write). A container restart must NEVER hand the campaign a fresh budget.
+ensure_deadline() {
+  local cand=$(( $(date +%s) + TOTAL_MIN * 60 ))
+  ( set -o noclobber; printf '%s\n' "$cand" > "$ROOT/.deadline" ) 2>/dev/null || true
+  END_AT=$(cat "$ROOT/.deadline" 2>/dev/null || true)
+  if [[ ! "$END_AT" =~ ^[0-9]+$ ]]; then   # missing/corrupt: recreate
+    END_AT=$cand
+    printf '%s\n' "$END_AT" > "$ROOT/.deadline"
+  fi
+}
+if [[ "${1:-}" == "--ensure-deadline" ]]; then ensure_deadline; printf '%s\n' "$END_AT"; exit 0; fi
 printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"autoCompactEnabled":true}' > "$CMD_HOME/.claude/settings.json"
 python3 - "$CMD_HOME" <<'PYTRUST'
 import json, os, sys
@@ -168,8 +183,7 @@ start_watchdog() {
   log "watchdog started (pid $WATCHDOG_PID)"
 }
 
-END_AT=$(( $(date +%s) + TOTAL_MIN * 60 ))
-printf '%s\n' "$END_AT" > "$ROOT/.deadline"   # single source of truth for the war clock
+ensure_deadline   # reads .deadline if it exists; creates it only on first boot
 MAX_WDG_RESPAWNS=3
 wdg_respawns=0
 

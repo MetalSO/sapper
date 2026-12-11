@@ -1790,6 +1790,48 @@ def _find_flag_fact(store: Store, value: str) -> dict | None:
     return None
 
 
+def _submit_verdict(reply: object) -> str:
+    """Unified submit judgement shared by cmd_flag / _bench_submit_recorded
+    (and mirrored in docker/commander/worker.sh finish_flags):
+
+      'submitted' — the platform EXPLICITLY confirmed the flag correct:
+                    TSecBench {"status": 200}, CTFd {"correct": true} or
+                    status "correct" / "already_correct".
+      'rejected'  — the platform EXPLICITLY refused the flag:
+                    CTFd status "incorrect"/"wrong"/"invalid",
+                    correct is False with no other signal, TSecBench
+                    integer status != 200.
+      'recorded'  — anything ambiguous (CTFd "paused"/"ratelimited",
+                    unknown payload): stays retryable, never poisoned.
+
+    Duplicate-submit / already-solved semantics (HTTP 409, "already" in the
+    error message) are handled by the caller's exception path, not here —
+    a submission that never got a reply is not a verdict.
+    """
+    if not isinstance(reply, dict):
+        return "recorded"
+    status = reply.get("status")
+    if isinstance(status, str):
+        s = status.strip().lower()
+        if s in ("correct", "already_correct"):
+            return "submitted"
+        if s in ("incorrect", "wrong", "invalid"):
+            return "rejected"
+        return "recorded"  # paused / ratelimited / unknown → retryable
+    if reply.get("correct") is True:
+        return "submitted"
+    if isinstance(status, int):
+        return "submitted" if status == 200 else "rejected"
+    if reply.get("correct") is False:
+        return "rejected"
+    return "recorded"
+
+
+def _submit_error_is_duplicate(exc: Exception) -> bool:
+    """409 / 'already ...' means the flag WAS accepted earlier."""
+    return getattr(exc, "status", None) == 409 or "already" in str(exc).lower()
+
+
 def cmd_flag(args) -> int:
     store = Store(Path(args.store))
     store.require()
@@ -1825,14 +1867,25 @@ def cmd_flag(args) -> int:
     except FGError:
         raise
     except Exception as exc:  # ArenaError subclasses Exception
-        store.update_flag_fact(fact["id"], "rejected", str(exc))
-        raise FGError(f"submit failed, flag kept as {fact['id']} (recorded): {exc}") from exc
-    raw = json.dumps(reply.get("result", {}), ensure_ascii=False)
-    accepted = reply.get("status") == 200
-    status = "submitted" if accepted else "rejected"
+        msg = str(exc)
+        if _submit_error_is_duplicate(exc):
+            # duplicate-submit semantics: the platform already accepted this
+            # flag earlier — absorb it as a success, don't punish the ledger
+            store.update_flag_fact(
+                fact["id"], "submitted", f"already accepted: {msg[:300]}")
+            print(f"{fact['id']} submitted (platform: already accepted)")
+            return 0
+        # transport failure / unknown outcome: the flag may or may not have
+        # reached the platform — keep it retryable, NEVER mark it rejected
+        store.update_flag_fact(fact["id"], "recorded", f"submit error: {msg[:300]}")
+        print(f"sapper: submit failed, {fact['id']} kept 'recorded' for retry: {msg}",
+              file=sys.stderr)
+        return 1
+    raw = json.dumps(reply, ensure_ascii=False)
+    status = _submit_verdict(reply)
     store.update_flag_fact(fact["id"], status, raw[:500])
     print(f"{fact['id']} {status}: {raw[:300]}")
-    return 0 if accepted else 1
+    return 0 if status == "submitted" else 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1867,7 +1920,11 @@ def cmd_arena(args) -> int:
         reply = client.get_hint(args.challenge_id)
     else:
         raise FGError(f"unknown arena action {action!r}")
-    print(json.dumps(reply.get("result", {}), ensure_ascii=False, indent=2))
+    # both clients return the payload directly: a list for `challenges`, a
+    # dict (possibly with a "result" wrapper) for the rest — accept either
+    if isinstance(reply, dict):
+        reply = reply.get("result", reply)
+    print(json.dumps(reply, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1965,6 +2022,143 @@ def cmd_kb(args) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# org — organizational memory: dynamic roles, hire/fire lineage, messages,
+# attempts, technique cards and full event replay (lib/orgmem.py, SQLite WAL).
+# The fact graph remembers WHAT we know; org memory remembers WHO did WHAT,
+# WHO created WHOM, and WHICH attack chains worked — so the legion's
+# self-built agent topology can be observed, replayed and evolved.
+# --------------------------------------------------------------------------- #
+def _load_orgmem_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_sapper_orgmem", Path(__file__).resolve().parent / "orgmem.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _org(args):
+    module = _load_orgmem_module()
+    db = Path(args.store).resolve() / "orgmem.db"
+    om = module.OrgMemory(db)
+    om.init_schema()
+    return om
+
+
+def cmd_org(args) -> int:
+    module = _load_orgmem_module()
+    om = _org(args)
+    act = args.action
+
+    def need(value, what):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise FGError(f"org {act}: missing {what}")
+        return value
+
+    try:
+        if act == "spawn":
+            rid = om.create_role(need(args.name, "role name"),
+                                 args.kind or "soldier", created_by=args.by)
+            print(f"r{rid}\t{args.kind}\t{args.name}")
+            if args.parent is not None:
+                om.add_lineage(args.parent, rid, reason=args.reason)
+                print(f"lineage\tr{args.parent} -> r{rid}\t{args.reason or ''}")
+            return 0
+        if act == "retire":
+            om.retire_role(need(args.role_id, "--role-id"))
+            print(f"r{args.role_id}\tretired")
+            return 0
+        if act == "roles":
+            roles = om.list_roles(status=args.status)
+            if not roles:
+                print("(no roles)")
+                return 0
+            for r in roles:
+                by = f" by={r['created_by']}" if r.get("created_by") else ""
+                print(f"r{r['role_id']}\t{r['status']}\t{r['kind']}\t{r['name']}{by}")
+            return 0
+        if act == "hire":
+            lid = om.add_lineage(need(args.parent, "--parent"),
+                                 need(args.child, "--child"), reason=args.reason)
+            print(f"l{lid}\tr{args.parent} -> r{args.child}\t{args.reason or ''}")
+            return 0
+        if act == "tree":
+            rid = need(args.role_id, "--role-id")
+            for anc in om.lineage_ancestors(rid):
+                print(f"ancestor\tr{anc}")
+            for desc in om.lineage_descendants(rid):
+                print(f"descendant\tr{desc}")
+            return 0
+        if act == "msg":
+            words = ([args.name] if args.name else []) + list(args.body)
+            body = " ".join(words) if words else sys.stdin.read().strip()
+            if not body:
+                raise FGError("org msg: empty body")
+            mid = om.send_message(need(args.from_role, "--from-role"),
+                                  args.to_role, args.kind or "intel", body)
+            print(f"m{mid}\tr{args.from_role} -> r{args.to_role or '*'}\t"
+                  f"[{args.kind or 'intel'}]")
+            return 0
+        if act == "msgs":
+            if args.role_id is not None:
+                msgs = om.messages_for_role(args.role_id, kind=args.kind, limit=args.limit)
+            else:
+                msgs = om.list_messages(kind=args.kind)
+                if args.limit:
+                    msgs = msgs[:args.limit]
+            for m in msgs:
+                print(f"m{m['id']}\tr{m['from_role']} -> r{m.get('to_role') or '*'}\t"
+                      f"[{m['kind']}]\t{m['body'][:120]}")
+            return 0
+        if act == "attempt":
+            aid = om.record_attempt(need(args.challenge, "--challenge"),
+                                    need(args.role_id, "--role-id"),
+                                    need(args.approach, "--approach"),
+                                    need(args.result, "--result"),
+                                    evidence=args.evidence)
+            print(f"a{aid}\t{args.challenge}\tr{args.role_id}\t{args.result}")
+            return 0
+        if act == "attempts":
+            code = need(args.challenge, "--challenge")
+            summary = om.attempt_summary(code)
+            print(f"{code}\t{json.dumps(summary['by_result'], ensure_ascii=False)}")
+            for a in om.attempts_for_challenge(code):
+                print(f"a{a['id']}\tr{a['role_id']}\t{a['result']}\t{a['approach'][:100]}")
+            return 0
+        if act == "card":
+            steps = args.steps or sys.stdin.read().strip()
+            cid = om.create_technique_card(
+                need(args.title, "--title"),
+                applies_to=args.tag or [], steps=steps,
+                source={"role_id": args.role_id} if args.role_id else {},
+            )
+            print(f"c{cid}\t{args.title}")
+            return 0
+        if act == "cards":
+            cards = om.technique_cards(tag=args.tag[0] if args.tag else None)
+            if not cards:
+                print("(no technique cards)")
+                return 0
+            for c in cards:
+                tags = ",".join(c.get("applies_to") or [])
+                print(f"c{c['id']}\t[{tags}]\t{c['title']}")
+            return 0
+        if act == "replay":
+            events = om.replay(since_event_id=args.since, limit=args.limit)
+            for e in events:
+                print(f"e{e['event_id']}\t{e['created_at']}\t{e['type']}\t"
+                      f"{json.dumps(e['payload'], ensure_ascii=False)[:140]}")
+            if not events:
+                print(f"(no events since e{args.since}; total={om.event_count()})")
+            return 0
+        raise FGError(f"unknown org action {act!r}")
+    except module.OrgMemError as exc:
+        raise FGError(str(exc)) from exc
+
+
+# --------------------------------------------------------------------------- #
 # bench — TSecBench full-loop driver: list -> start -> solve -> submit -> close
 # This is what the hosted-mode container entrypoint runs.
 # --------------------------------------------------------------------------- #
@@ -2021,16 +2215,28 @@ def _bench_submit_recorded(store: Store, code: str) -> int:
             continue
         try:
             reply = client.submit_flag(code, value)
-        except FGError as exc:
-            store.update_flag_fact(f["id"], "rejected", str(exc))
-            print(f"[bench]   submit failed for {f['id']}: {exc}")
+        except Exception as exc:  # ArenaError is not an FGError
+            msg = str(exc)
+            if _submit_error_is_duplicate(exc):
+                store.update_flag_fact(f["id"], "submitted",
+                                       f"already accepted: {msg[:300]}")
+                print(f"[bench]   {f['id']} already accepted — marked submitted")
+                continue
+            # transport failure: keep 'recorded' so the next sweep retries
+            print(f"[bench]   submit failed for {f['id']} (kept recorded): {exc}")
             continue
-        correct = bool(reply.get("correct"))
-        award = reply.get("awarded", 0)
-        progress = f"{reply.get('correct_flag_count')}/{reply.get('total_flag_count')}"
-        store.update_flag_fact(f["id"], "submitted" if correct else "rejected",
+        verdict = _submit_verdict(reply)
+        award = reply.get("awarded", 0) if isinstance(reply, dict) else 0
+        progress = (f"{reply.get('correct_flag_count')}/{reply.get('total_flag_count')}"
+                    if isinstance(reply, dict) else "?/?")
+        store.update_flag_fact(f["id"], verdict,
                                json.dumps(reply, ensure_ascii=False)[:400])
-        print(f"[bench]   {f['id']} {'CORRECT' if correct else 'wrong'} +{award} ({progress})")
+        if verdict == "recorded":
+            print(f"[bench]   {f['id']} unclear platform reply — kept recorded "
+                  f"for retry")
+            continue
+        print(f"[bench]   {f['id']} {'CORRECT' if verdict == 'submitted' else 'wrong'} "
+              f"+{award} ({progress})")
         submitted += 1
     return submitted
 
@@ -4637,6 +4843,56 @@ def build_parser() -> argparse.ArgumentParser:
                     help="kb root dir (default SAPPER_KB_ROOT or the repo's kb/)")
     sp.add_argument("--limit", "-n", type=int, default=5)
     sp.set_defaults(func=cmd_kb)
+
+    sp = sub.add_parser(
+        "org",
+        help="organizational memory: dynamic roles, hire/fire lineage, messages, "
+             "attempts, technique cards, event replay (SQLite WAL in --store/orgmem.db)",
+        description=(
+            "The fact graph remembers WHAT we know; org memory remembers WHO did "
+            "WHAT, WHO created WHOM, and WHICH attack chains worked — so the "
+            "legion's self-built agent topology can be observed, replayed and "
+            "evolved. Roles are free-form: scout/soldier/general/communicator are "
+            "conventions, not a constraint."
+        ),
+    )
+    sp.add_argument(
+        "action",
+        choices=["spawn", "retire", "roles", "hire", "tree", "msg", "msgs",
+                 "attempt", "attempts", "card", "cards", "replay"],
+        help="spawn: new role (--parent links lineage); retire: 撤换; roles: list; "
+             "hire: link two roles; tree: ancestors+descendants; msg/msgs: org mail; "
+             "attempt/attempts: per-challenge tries; card/cards: technique cards; "
+             "replay: full org history since an event id",
+    )
+    sp.add_argument("name", nargs="?", default=None, help="role name (spawn)")
+    sp.add_argument("--kind", "-k", default=None,
+                    help="role kind (spawn, default soldier) / message kind (msg) / "
+                         "kind filter (msgs)")
+    sp.add_argument("--by", default=None, help="creator label, e.g. commander or r3 (spawn)")
+    sp.add_argument("--parent", type=int, default=None, help="parent role id (spawn, hire)")
+    sp.add_argument("--child", type=int, default=None, help="child role id (hire)")
+    sp.add_argument("--reason", default=None, help="why this hire/spawn (spawn, hire)")
+    sp.add_argument("--role-id", "-r", type=int, default=None,
+                    help="role id (retire, tree, msgs, attempt, card)")
+    sp.add_argument("--status", default=None, choices=["active", "retired"],
+                    help="filter roles by status")
+    sp.add_argument("--from-role", type=int, default=None, help="sender role id (msg)")
+    sp.add_argument("--to-role", type=int, default=None,
+                    help="recipient role id (msg); omit = broadcast")
+    sp.add_argument("--challenge", "-C", default=None, help="challenge code (attempt, attempts)")
+    sp.add_argument("--approach", default=None, help="what was tried (attempt)")
+    sp.add_argument("--result", default=None,
+                    help="success | fail | partial (attempt)")
+    sp.add_argument("--evidence", default=None, help="fact id / output ref (attempt)")
+    sp.add_argument("--title", "-t", default=None, help="card title (card)")
+    sp.add_argument("--tag", default=None, action="append",
+                    help="applies-to tag (card, repeatable) | filter (cards)")
+    sp.add_argument("--steps", default=None, help="card steps (card); stdin if omitted")
+    sp.add_argument("--since", type=int, default=0, help="replay after this event id")
+    sp.add_argument("--limit", "-n", type=int, default=None)
+    sp.add_argument("body", nargs="*", help="message body (msg); stdin if omitted")
+    sp.set_defaults(func=cmd_org)
 
     sp = sub.add_parser(
         "bench",

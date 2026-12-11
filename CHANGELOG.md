@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased — 2026-12-11
+
+### Unified flag-submission semantics (score-critical fixes)
+
+- New `_submit_verdict()` in `lib/sapper.py` is the single authority for
+  platform submit results: explicit correct (TSecBench `status==200`, CTFd
+  `correct:true` / `status: correct|already_correct`) -> `submitted`;
+  explicit incorrect -> `rejected`; ambiguous replies and transport errors
+  keep the flag `recorded` so the next sweep retries. Duplicate submits
+  (HTTP 409 / "already ...") are absorbed as `submitted`.
+- Fixes: CTFd correct submissions were booked as `rejected` (platform had
+  scored, local ledger said failed); transport failures were permanently
+  booked as `rejected` and never retried; `sapper arena challenges` crashed
+  on list-typed responses. `docker/commander/worker.sh` and `watchdog.sh`
+  `finish_flags` now use the same verdict rule and write fact JSON with
+  flock + atomic rename instead of a bare `json.dump`.
+
+### War clock & scoped cleanup (commander runtime)
+
+- `$ROOT/.deadline` is born once (first writer wins, noclobber) and is only
+  ever read afterwards — container/watchdog restarts no longer extend the
+  campaign budget. `entrypoint.sh --ensure-deadline` exposes the same logic.
+- New live-instance ledger `$ROOT/.instances/*.json` (registered on
+  `worker.sh spawn`, deregistered only on a confirmed close). The watchdog
+  failsafe now closes ONLY registered instances instead of sweeping every
+  unfinished challenge on the platform (a request storm on CTFd-scale
+  platforms).
+
+### Organizational memory (`sapper org`)
+
+- New `lib/orgmem.py` (stdlib sqlite3, WAL): dynamic roles, hire/fire
+  lineage, org messages, per-challenge attempts, technique cards, and a
+  total event log with `replay(since)`. The fact graph remembers WHAT we
+  know; org memory remembers WHO did WHAT and WHO created WHOM, so the
+  legion's self-built agent topology can be observed and evolved.
+- New CLI `sapper org spawn|retire|roles|hire|tree|msg|msgs|attempt|
+  attempts|card|cards|replay` (DB at `--store/orgmem.db`).
+- `worker.sh spawn/kill` writes best-effort role create/retire events to
+  `$ROOT/orgmem.db` (kinds general/squad/soldier; opt out with
+  `SAPPER_ORG_MEM=0`).
+
+### Tests
+
+- `tests/` is tracked in git again. New suites: `test_submit_semantics.py`
+  (12), `test_orgmem.py` (10), `test_org_cli.py` (7),
+  `test_runtime_scripts.py` (6: deadline persistence, instance ledger,
+  static contracts). `test_sapper.py` still has 2 pre-existing Windows-host
+  failures (POSIX path/fcntl assumptions), unrelated to this change.
+
 ## 1.0.0 "sapper" — 2026-10-15
 
 Sapper is the offensive fork of claude-fact-graph (fgc), specialized for

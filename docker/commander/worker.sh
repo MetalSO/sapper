@@ -48,6 +48,7 @@ DEF_MINUTES=10
 SAPPER="${SAPPER_BIN:-sapper}"
 ACT_FILE="$ROOT/.worker-activity.tsv"
 PANE_ENV_DIR="$ROOT/pane-env"
+INSTANCE_DIR="$ROOT/.instances"   # live-instance ledger (watchdog finish_all closes only these)
 NOW() { date +%s; }
 mkdir -p "$ROOT" "$PANE_ENV_DIR"
 
@@ -89,6 +90,23 @@ PYEOF2
 finish_flags() {  # finish_flags <code>
   python3 - "$1" <<'PYFIN'
 import glob, json, os, sys, importlib.util
+import fcntl, tempfile
+
+def save_fact(fact, path):
+    # serialized + atomic: flock a sibling lock, write tmp, os.replace.
+    # A bare json.dump(path, "w") can tear the file when the watchdog and a
+    # worker sweep the same graph concurrently.
+    lock = open(path + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp.")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(fact, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
 code = sys.argv[1]
 root = os.environ.get("SAPPER_ROOT", "/work/runs")
 platform = os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower()
@@ -118,18 +136,40 @@ for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
         continue
     try:
         r = client.submit_flag(code, data["value"])
-        fact["data"]["status"] = "submitted" if r.get("correct") else "rejected"
-        json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
-        print(f"[finish] {code}: submit {data['value'][:24]}… correct={r.get('correct')}")
+        # unified verdict (same rule as lib/sapper.py _submit_verdict):
+        # explicit correct -> submitted; explicit incorrect -> rejected;
+        # anything ambiguous -> leave 'recorded' so the next sweep retries
+        v = None
+        st = r.get("status") if isinstance(r, dict) else None
+        if isinstance(st, str):
+            s = st.strip().lower()
+            if s in ("correct", "already_correct"):
+                v = "submitted"
+            elif s in ("incorrect", "wrong", "invalid"):
+                v = "rejected"
+        elif isinstance(r, dict) and r.get("correct") is True:
+            v = "submitted"
+        elif isinstance(st, int):
+            v = "submitted" if st == 200 else "rejected"
+        elif isinstance(r, dict) and r.get("correct") is False:
+            v = "rejected"
+        if v is None:
+            print(f"[finish] {code}: unclear reply — kept recorded "
+                  f"({data['value'][:24]}…)")
+            continue
+        fact["data"]["status"] = v
+        save_fact(fact, path)
+        print(f"[finish] {code}: submit {data['value'][:24]}… -> {v}")
     except Exception as exc:
         msg = str(exc)
-        if "already" in msg.lower() or "409" in msg:
+        if getattr(exc, "status", None) == 409 or "already" in msg.lower():
             # duplicate submit = the flag WAS accepted earlier: absorb it
             fact["data"]["status"] = "submitted"
-            json.dump(fact, open(path, "w"), ensure_ascii=False, indent=2)
+            save_fact(fact, path)
             print(f"[finish] {code}: already submitted — marked ({data['value'][:20]}…)")
         else:
-            print(f"[finish] {code}: submit failed ({exc})")
+            # transport failure: leave 'recorded' so the next sweep retries
+            print(f"[finish] {code}: submit failed (kept recorded) ({exc})")
 PYFIN
 }
 
@@ -246,6 +286,45 @@ write_hint() {  # write_hint <code> <text> — appends a [commander]-prefixed hi
   printf 'HINT %s -> %s\n' "$hid" "$code"
 }
 
+# ---- live-instance ledger ----------------------------------------------------
+# One JSON file per started platform instance in $INSTANCE_DIR. The deadline
+# failsafe (watchdog finish_all) closes ONLY registered ids — never a
+# platform-wide sweep. Registration is idempotent (atomic replace).
+register_instance() {  # register_instance <code>
+  local code=$1 tmp
+  mkdir -p "$INSTANCE_DIR"
+  tmp=$(mktemp "$INSTANCE_DIR/.tmp.XXXXXX") || return 0
+  printf '{"challenge_id":"%s","started_at":%s,"platform":"%s"}\n' \
+    "$code" "$(NOW)" "${SAPPER_PLATFORM:-tsecbench}" > "$tmp"
+  mv -f "$tmp" "$INSTANCE_DIR/$code.json"
+}
+unregister_instance() { rm -f "$INSTANCE_DIR/$1.json"; }  # only after a confirmed close
+
+# ---- organizational memory (best-effort) -------------------------------------
+# Every spawn/kill writes to $ROOT/orgmem.db (SQLite WAL, lib/orgmem.py) so the
+# campaign's self-built agent topology — who was hired, by whom, when retired —
+# can be replayed afterwards. NEVER blocks a spawn/kill: any failure is swallowed.
+# Opt out with SAPPER_ORG_MEM=0.
+org_note() {  # org_note spawn <pane> <kind> | org_note retire <pane>
+  [[ "${SAPPER_ORG_MEM:-1}" == 0 ]] && return 0
+  python3 - "$@" <<'PYORG' >/dev/null 2>&1 || true
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location(
+    "orgmem", os.environ.get("SAPPER_ORGMEM_LIB", "/opt/sapper/lib/orgmem.py"))
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+db = os.path.join(os.environ.get("SAPPER_ROOT", "/work/runs"), "orgmem.db")
+om = m.OrgMemory(db); om.init_schema()
+op = sys.argv[1]
+if op == "spawn":
+    om.create_role(sys.argv[2], sys.argv[3],
+                   created_by=os.environ.get("SAPPER_ORG_CALLER", "commander"))
+elif op == "retire":
+    for r in om.list_roles(status="active"):
+        if r["name"] == sys.argv[2]:
+            om.retire_role(r["role_id"])
+PYORG
+}
+
 close_instance() {  # close_instance <code> — finish_challenge pattern: flags first,
                     # then arena close (guarded: a 409/HTTP error never crashes)
   local code=$1
@@ -253,8 +332,9 @@ close_instance() {  # close_instance <code> — finish_challenge pattern: flags 
   finish_flags "$code" 2>&1 | tee -a "$LOG" >&2 || true
   if arena close "$code" >/dev/null 2>&1; then
     log "$code: platform instance closed"
+    unregister_instance "$code"
   else
-    log "$code: arena close failed (instance may already be closed) — continuing"
+    log "$code: arena close failed (instance may already be closed) — registration kept"
   fi
   rm -f "$ROOT/$code/.addrs"
 }
@@ -382,6 +462,10 @@ except Exception: pass' 2>/dev/null)
     fi
     rm -f "$err"
   fi
+  # ledger: remember every live instance this run owns so the deadline
+  # failsafe closes only these (idempotent; also heals a lost registration
+  # when addrs were reused instead of a fresh arena start)
+  [[ -n "$addrs" ]] && register_instance "$code"
 
   # 2) dirs + shared graph
   if (( primary )); then
@@ -411,6 +495,10 @@ except Exception: pass' 2>/dev/null)
   # per-pane gateway env: ds panes override ANTHROPIC_* with the deepseek endpoint
   local gw_env=""
   [[ "$gw" == ds ]] && gw_env="ANTHROPIC_BASE_URL='$DS_BASE_URL' ANTHROPIC_AUTH_TOKEN='$DS_KEY'"
+  # org memory: role kind for this hire (general > squad > soldier)
+  local org_kind=soldier
+  (( general )) && org_kind=general
+  [[ "$mode" == p ]] && org_kind=squad
   if [[ "$mode" == tui ]]; then
     if [[ "$engine" == codex ]]; then
       # codex 0.42: provider via -c overrides on top of ~/.codex/config.toml
@@ -422,17 +510,20 @@ except Exception: pass' 2>/dev/null)
       tmux new-window -d -t "$SESSION" -n "$pane" \
         "cd $dir && $gw_env claude --model '$model' --effort max --dangerously-skip-permissions 2>&1; echo DRIVE_PANE_EXITED; exec sleep infinity"
     fi
+    org_note spawn "$pane" "$org_kind"
   else
     if [[ "$engine" == codex ]]; then
       [[ -n "$mission" ]] || mission=$(default_mission "$code" "$addrs" "$primary")
       local esc_mission=${mission//\'/\\'\'}
       tmux new-window -d -t "$SESSION" -n "$pane" \
         "cd $dir && DEEPSEEK_API_KEY='$DS_KEY' codex exec --skip-git-repo-check -c model_provider=deepseek-local -c model='$model' --dangerously-bypass-approvals-and-sandbox '$esc_mission' 2>&1; echo DRIVE_PANE_EXITED; exec sleep infinity"
+      org_note spawn "$pane" "$org_kind"
       printf 'SPAWNED %s addrs=%s model=%s engine=codex\n' "$pane" "$addrs" "$model"
       return 0
     else
       tmux new-window -d -t "$SESSION" -n "$pane" \
         "cd $dir && $gw_env SAPPER_MODEL='$model' $SAPPER --store $ROOT/$code/.sapper auto --minutes $minutes --skip-permissions 2>&1; echo DRIVE_PANE_EXITED; exec sleep infinity"
+      org_note spawn "$pane" "$org_kind"
     fi
   fi
 
@@ -514,6 +605,7 @@ cmd_kill() {
       log "kill: window $w already gone"
     fi
     rm -f "$PANE_ENV_DIR/$w.env"
+    org_note retire "$w"   # org memory: mark the role retired (best-effort)
   done
 
   if (( close )); then

@@ -166,6 +166,24 @@ entrypoint-tmux.sh) → tmux new-session -d -s sapper-cmd -n commander → `nohu
 → spawn commander claude TUI in window 0 (cwd ROOT/commander-home) with bootstrap prompt.
 Container CMD stays foreground on the watchdog (tmux attach alternative: `tail -f drive.log`).
 
+## War clock & instance ledger (2026-12-11 — DO NOT regress)
+- `$ROOT/.deadline` is born ONCE (noclobber, first writer wins) and is only ever READ
+  afterwards. A container or watchdog restart must NEVER compute a fresh budget.
+- `$ROOT/.instances/<code>.json` registers every platform instance this run started
+  (worker.sh spawn; idempotent atomic write). The watchdog failsafe closes ONLY
+  registered ids and deregisters on a confirmed close — never sweep the platform's
+  challenge list (CTFd-scale platforms have thousands of challenges).
+
+## Organizational memory (2026-12-11)
+`$ROOT/orgmem.db` (SQLite WAL, lib/orgmem.py) records the legion's self-built
+topology: roles (general/squad/soldier, free-form), hire/fire lineage, org
+messages, per-challenge attempts, technique cards, and a replayable event log.
+worker.sh spawn/kill writes best-effort role create/retire events (opt out:
+SAPPER_ORG_MEM=0). CLI: `sapper --store $ROOT org spawn|roles|hire|tree|msg|
+attempt|card|replay ...`. The fact graph remembers WHAT we know; org memory
+remembers WHO did WHAT and WHO created WHOM — replay it after a campaign to
+see which agent chains actually produced flags.
+
 ## Dockerfile.commander
 FROM sapper-agent:tmux (inherits everything), COPY docker/commander/* to /opt/sapper/docker/commander/,
 chmod +x worker.sh watchdog.sh entrypoint.sh, ENTRYPOINT entrypoint.sh.
