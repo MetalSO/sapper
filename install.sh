@@ -17,9 +17,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="${SCRIPT_DIR}/lib/sapper.py"
 mode="${1:-install}"
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "install: python3 is required (stdlib only, no pip)." >&2
+if (( $# > 1 )) || [[ "$mode" != install && "$mode" != --cli-only && "$mode" != --uninstall ]]; then
+  echo "usage: bash install.sh [--cli-only|--uninstall]" >&2
+  exit 2
+fi
+
+check_link() {
+  if [[ -L "$1" ]]; then
+    [[ "$(readlink "$1")" == "$2" ]] && return 0
+  elif [[ ! -e "$1" ]]; then
+    return 0
+  fi
+  echo "install: refusing to replace or remove unrelated path: $1" >&2
   exit 1
+}
+
+check_link "$HOME/.local/bin/sapper" "$SRC"
+if [[ "$mode" != --cli-only ]]; then
+  check_link "$HOME/.claude/skills/sapper-setup" "$SCRIPT_DIR/skill"
 fi
 
 # --- uninstall -------------------------------------------------------------
@@ -43,10 +58,13 @@ fi
 
 DEST_DIR="${HOME}/.local/bin"
 mkdir -p "$DEST_DIR"
-if [[ -e "$DEST_DIR/sapper" || -L "$DEST_DIR/sapper" ]]; then
-  rm -f "$DEST_DIR/sapper"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "install: python3 is required (stdlib only, no pip)." >&2
+  exit 1
 fi
-ln -s "$SRC" "$DEST_DIR/sapper"
+if [[ ! -L "$DEST_DIR/sapper" ]]; then
+  ln -s "$SRC" "$DEST_DIR/sapper"
+fi
 chmod +x "$SRC"
 echo "installed: sapper -> $DEST_DIR/sapper"
 
@@ -56,7 +74,8 @@ case ":$PATH:" in
      echo "    export PATH=\"$DEST_DIR:\$PATH\"" >&2 ;;
 esac
 
-"$DEST_DIR/sapper" --version >/dev/null && echo "  (sapper works)"
+"$DEST_DIR/sapper" --version >/dev/null
+echo "  (sapper works)"
 
 if [[ "$mode" == "--cli-only" ]]; then
   echo "(--cli-only: skipping the /sapper-setup skill)"
@@ -67,10 +86,9 @@ fi
 SKILLS_DIR="${HOME}/.claude/skills"
 mkdir -p "$SKILLS_DIR"
 SKILL_LINK="$SKILLS_DIR/sapper-setup"
-if [[ -e "$SKILL_LINK" || -L "$SKILL_LINK" ]]; then
-  rm -f "$SKILL_LINK"
+if [[ ! -L "$SKILL_LINK" ]]; then
+  ln -s "$SCRIPT_DIR/skill" "$SKILL_LINK"
 fi
-ln -s "${SCRIPT_DIR}/skill" "$SKILL_LINK"
 echo "installed: /sapper-setup skill -> $SKILL_LINK"
 
 cat <<'NOTE'

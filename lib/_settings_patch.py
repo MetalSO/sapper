@@ -22,11 +22,12 @@ Rules:
   - Only adds if our command isn't already present (idempotent).
   - Never removes or alters hooks the user already has.
   - Backs up the file once before the first edit (<path>.bak).
-  - On remove, deletes ONLY entries whose command contains MARKER; leaves the
+  - On remove, deletes ONLY entries matching the generated command and arguments; leaves the
     rest (and the file's other keys) intact.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -65,8 +66,8 @@ def _cmd(hook_script: str, arg: str) -> str:
 def _load_settings(settings_path: Path) -> dict:
     if not settings_path.exists():
         return {}
-    raw = settings_path.read_text(encoding="utf-8") or "{}"
     try:
+        raw = settings_path.read_text(encoding="utf-8") or "{}"
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ValueError(
@@ -138,17 +139,29 @@ def validate(settings_path: Path) -> dict:
     return data
 
 
-def _has_hook(entries: list, marker: str) -> bool:
-    for group in entries:
-        for h in group.get("hooks", []):
-            if marker in str(h.get("command", "")):
-                return True
-    return False
+@contextmanager
+def _edit_lock(path: Path):
+    # Keep a stable lock inode across atomic settings replacements.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f".{path.name}.lock").open("a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        if path.is_symlink():
+            raise ValueError(f"refusing to replace symlink: {path}")
+        yield
 
 
 def add(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
-    """Register both hooks into settings_path. Returns (changed, messages)."""
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    with _edit_lock(settings_path):
+        return _add(settings_path, hook_script)
+
+
+def _add(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
     data = _load_settings(settings_path)
     if settings_path.exists():
         bak = settings_path.with_suffix(settings_path.suffix + ".bak")
@@ -162,12 +175,13 @@ def add(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
     msgs = []
     for event, arg in HOOK_EVENTS:
         groups = _event_groups(hooks, event, create=True)
-        if _has_hook(groups, MARKER):
+        entry = {"type": "command", "command": _cmd(hook_script, arg)}
+        if any(entry in group.get("hooks", []) for group in groups):
             msgs.append(f"  = {event}: already present")
             continue
         groups.append({
             "matcher": "",
-            "hooks": [{"type": "command", "command": _cmd(hook_script, arg)}],
+            "hooks": [entry],
         })
         changed = True
         msgs.append(f"  + {event}: {arg}")
@@ -184,6 +198,12 @@ def remove(settings_path: Path, hook_script: str = "") -> tuple[bool, list[str]]
     """Remove only our hook entries from settings_path."""
     if not settings_path.exists():
         return False, [f"no {settings_path} — nothing to remove"]
+    script = hook_script or str(Path(__file__).resolve().with_name(MARKER))
+    with _edit_lock(settings_path):
+        return _remove(settings_path, script)
+
+
+def _remove(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
     data = _load_settings(settings_path)
     hooks = data.get("hooks", {})
     if not isinstance(hooks, dict):
@@ -192,27 +212,23 @@ def remove(settings_path: Path, hook_script: str = "") -> tuple[bool, list[str]]
     msgs = []
     for event, _arg in HOOK_EVENTS:
         groups = _event_groups(hooks, event, create=False)
+        entry = {"type": "command", "command": _cmd(hook_script, _arg)}
         new_groups = []
-        removed_here = False
         for group in groups:
             hs = group.get("hooks", [])
-            kept = [h for h in hs if MARKER not in str(h.get("command", ""))]
-            if len(kept) != len(hs):
-                changed = True
-                removed_here = True
-            if kept:
-                group["hooks"] = kept
+            if entry not in hs:
                 new_groups.append(group)
-            # else: group had only our hook -> drop it entirely
-        hooks[event] = new_groups
-        if removed_here:
+                continue
+            kept = [h for h in hs if h != entry]
+            if kept:
+                new_groups.append({**group, "hooks": kept})
+            changed = True
             msgs.append(f"  - {event}: removed")
+        if groups and not new_groups:
+            del hooks[event]
+        elif new_groups:
+            hooks[event] = new_groups
     if changed:
-        # tidy: drop now-empty hook-event lists and an all-empty hooks block,
-        # so we don't leave {\"hooks\":{\"SessionStart\":[],...}} shells behind.
-        for event in list(hooks):
-            if not hooks[event]:
-                del hooks[event]
         if not hooks:
             del data["hooks"]
         _write_settings(settings_path, data)

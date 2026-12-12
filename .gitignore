@@ -14,6 +14,9 @@ fact-graph.html
 # (this only matters if someone runs `fgc` inside this repo)
 .fg/
 .fg-claude/
+.sapper/
+.sapper.backup-*/
+.claude/.settings.json.lock
 
 # Stray session logs / scratch
 agents/

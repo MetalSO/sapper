@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import fcntl
 import json
 import os
 import re
@@ -34,6 +33,11 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 __version__ = "1.0.0"
 
@@ -155,8 +159,6 @@ class Store:
                     f"cannot initialize graph in non-empty directory {self.root}; "
                     f"found: {', '.join(sorted(leftovers)[:5])}"
                 )
-            for d in (self.root, self.facts_dir, self.intents_dir, self.hints_dir):
-                d.mkdir(parents=True, exist_ok=True)
             project = {
                 "id": "proj",
                 "origin": origin.strip(),
@@ -165,7 +167,6 @@ class Store:
                 "created_at": now_iso(),
                 "counters": {"fact": 0, "intent": 0, "hint": 0, "run": 0},
             }
-            atomic_write_json(self.project_file, project)
             # the goal terminal fact
             goal_fact = {
                 "id": GOAL_ID,
@@ -174,22 +175,42 @@ class Store:
                 "creator": "system",
                 "source_intent": None,
             }
-            atomic_write_json(self.facts_dir / f"{GOAL_ID}.json", goal_fact)
+            # Publish the existence marker last. Only undo our own new files.
+            goal_path = self.facts_dir / f"{GOAL_ID}.json"
+            created = []
+            wrote_goal = False
+            try:
+                for directory in (self.facts_dir, self.intents_dir, self.hints_dir):
+                    directory.mkdir()
+                    created.append(directory)
+                atomic_write_json(goal_path, goal_fact)
+                wrote_goal = True
+                atomic_write_json(self.project_file, project)
+            except (Exception, KeyboardInterrupt):
+                if self.project_file.exists():
+                    raise
+                if wrote_goal:
+                    goal_path.unlink(missing_ok=True)
+                for directory in created:
+                    if directory.is_dir() and not any(directory.iterdir()):
+                        directory.rmdir()
+                raise
 
     # -- locking --
     @contextmanager
     def locked(self):
         self.lock_file.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.lock_file, "a+")
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        with self.lock_file.open("a+b") as fh:
+            if os.name == "nt":
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            # Closing the descriptor releases the lock, including on error.
             yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            fh.close()
 
     # -- project --
-    def load_project(self) -> dict:
+    def load_project(self, *, audit: bool = False) -> dict:
         try:
             project = read_json(self.project_file)
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, TypeError, ValueError) as exc:
@@ -211,7 +232,8 @@ class Store:
             value = counters.get(kind, 0)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise FGError(f"invalid project.json: counter {kind!r} must be a non-negative integer")
-            counters.setdefault(kind, value)
+            if not audit:
+                counters.setdefault(kind, value)
         return project
 
     def save_project(self, project: dict) -> None:
@@ -874,7 +896,7 @@ def validate_graph(store: Store) -> list[str]:
     """
     errors: list[str] = []
     try:
-        project = store.load_project()
+        project = store.load_project(audit=True)
     except FGError as exc:
         return [str(exc)]
     if project.get("status") not in {"active", "completed"}:
@@ -887,6 +909,9 @@ def validate_graph(store: Store) -> list[str]:
     by_kind: dict[str, dict[str, dict]] = {"fact": {}, "intent": {}, "hint": {}}
     dirs = {"fact": store.facts_dir, "intent": store.intents_dir, "hint": store.hints_dir}
     for kind, directory in dirs.items():
+        if not directory.is_dir():
+            errors.append(f"missing directory: {directory}")
+            continue
         for path in sorted(directory.glob("*.json")):
             try:
                 data = read_json(path)
@@ -1546,44 +1571,49 @@ def _read_doc_arg(args) -> str | None:
 
 
 def _assert_safe_store_root(root: Path, action: str) -> None:
-    """Refuse to delete a path that doesn't look like a fact-graph store
-    (review H4): must contain project.json, and must not be a filesystem
-    root or the user's home."""
-    if root == root.parent:
-        raise FGError(f"refusing to {action} filesystem root: {root}")
-    home = Path.home()
-    try:
-        if root.resolve() == home.resolve():
-            raise FGError(f"refusing to {action} home directory: {root}")
-    except OSError:
-        pass
-    marker = root / "project.json"
-    if not root.exists():
-        return  # nothing to delete; fine
-    if not marker.exists():
-        raise FGError(
-            f"refusing to {action} {root}: not a fact-graph store "
-            f"(no project.json). Re-check your --store path."
-        )
+    resolved = root.resolve()
+    if (resolved == resolved.parent or resolved == Path.home().resolve()
+            or resolved in (Path.cwd(), *Path.cwd().parents)
+            or root.is_symlink() or getattr(root, "is_junction", lambda: False)()):
+        raise FGError(f"refusing to {action} protected path: {root}")
+    store = Store(root)
+    if not store.project_file.is_file() or store.project_file.is_symlink():
+        raise FGError(f"refusing to {action} {root}: missing regular project.json")
+    project = store.load_project()
+    directories = (store.facts_dir, store.intents_dir, store.hints_dir)
+    if (project["id"] != "proj" or any(not d.is_dir() or d.is_symlink() for d in directories)
+            or store.get_fact(GOAL_ID)["description"] != project["goal"]):
+        raise FGError(f"refusing to {action} unrecognized store: {root}")
+
+
+def _archive_store(root: Path) -> Path:
+    backup = root.with_name(f"{root.name}.backup-{secrets.token_hex(6)}")
+    root.rename(backup)
+    return backup
 
 
 def cmd_init(args) -> int:
     store = Store(Path(args.store))
+    goal = (args.goal or "").strip()
+    if not goal:
+        raise FGError("--goal is required")
     if store.exists() and not args.force:
         raise FGError(f"graph exists at {store.root}; use --force to overwrite")
     if args.force and store.root.exists():
-        import shutil
         _assert_safe_store_root(store.root, "overwrite")
-        # `--force` is an explicit destructive operation.  Do not hold the
-        # graph's lock while deleting that lock file itself; another process
-        # waiting on the old inode would otherwise be detached from the new
-        # graph.  Normal (non-force) initialization is serialized in Store.init.
-        shutil.rmtree(store.root)
-    origin = args.origin or ""
-    goal = args.goal
-    if not goal:
-        raise FGError("--goal is required")
-    store.init(origin=origin, goal=goal)
+        # Finish all writes before moving the original. Keep both on one volume.
+        with tempfile.TemporaryDirectory(dir=store.root.parent) as tmp:
+            staged = Store(Path(tmp) / "graph")
+            staged.init(origin=args.origin or "", goal=goal)
+            backup = _archive_store(store.root)
+            try:
+                staged.root.rename(store.root)
+            except OSError:
+                backup.rename(store.root)
+                raise
+            print(f"previous graph saved at {backup}")
+    else:
+        store.init(origin=args.origin or "", goal=goal)
     print(f"initialized fact graph at {store.root}")
     print(f"goal: {goal}")
     return 0
@@ -3661,6 +3691,9 @@ def cmd_setup(args) -> int:
     # graph that has no working hooks.
     patch = _load_settings_patch()
     target = patch.project_settings_path(project_dir)
+    ap = project_dir / "AGENTS.md"
+    if args.agents and (ap.is_symlink() or (ap.exists() and not ap.is_file())):
+        raise FGError("refusing to overwrite non-regular AGENTS.md")
     if target.exists():
         try:
             patch.validate(target)
@@ -3683,13 +3716,15 @@ def cmd_setup(args) -> int:
     try:
         changed, msgs = patch.add(target, str(_hook_script_path()))
     except (OSError, ValueError) as exc:
+        if made_graph:
+            backup = _archive_store(store.root)
+            raise FGError(f"could not update {target}: {exc}; new graph saved at {backup}") from exc
         raise FGError(f"could not update {target}: {exc}") from exc
     for m in msgs:
         print(m)
 
     # AGENTS.md
     if args.agents:
-        ap = project_dir / "AGENTS.md"
         if ap.exists() and not args.force:
             print(f"AGENTS.md exists — leaving it (--force to overwrite)")
         else:
@@ -3718,7 +3753,15 @@ def cmd_teardown(args) -> int:
     project_dir = Path.cwd()
     patch = _load_settings_patch()
     target = patch.project_settings_path(project_dir)
-    removed_any = False
+    store_root = Path(args.store)
+    if args.purge and store_root.exists():
+        _assert_safe_store_root(store_root, "purge")
+    ap = project_dir / "AGENTS.md"
+    generated = False
+    if ap.exists() and not ap.is_symlink():
+        generated = ap.read_text(encoding="utf-8") == _AGENTS_SPEC.format(
+            store=str(store_root.resolve()), marker=_AGENTS_MARKER
+        )
     if target.exists():
         try:
             _, msgs = patch.remove(target, str(_hook_script_path()))
@@ -3726,41 +3769,14 @@ def cmd_teardown(args) -> int:
             raise FGError(f"could not update {target}: {exc}") from exc
         for m in msgs:
             print(m)
-            if m.startswith("  -"):
-                removed_any = True
-        # if the project settings.json is now empty, drop it (and its dir)
-        try:
-            leftover = json.loads(target.read_text(encoding="utf-8") or "{}")
-        except Exception:
-            leftover = {}
-        if not leftover:
-            target.unlink(missing_ok=True)
-            print(f"removed empty {target}")
-            if target.parent.exists() and not any(target.parent.iterdir()):
-                target.parent.rmdir()
-                print(f"removed empty {target.parent}")
-
-    ap = project_dir / "AGENTS.md"
-    if ap.exists():
-        try:
-            agents_text = ap.read_text(encoding="utf-8")
-        except OSError:
-            agents_text = ""
-        generated = (
-            agents_text.startswith(_AGENTS_MARKER)
-            or agents_text == _AGENTS_SPEC.format(
-                store=str(Path(args.store).resolve()), marker=_AGENTS_MARKER
-            )
-        )
-        if generated:
-            ap.unlink()
-            print(f"removed {ap}")
-        else:
-            print(f"kept existing {ap} (not generated by sapper)")
+    if generated:
+        ap.unlink()
+        print(f"removed {ap}")
+    elif ap.exists():
+        print(f"kept existing {ap}")
 
     if args.purge:
         import shutil
-        store_root = Path(args.store)
         if store_root.exists():
             _assert_safe_store_root(store_root, "purge")
             shutil.rmtree(store_root)
@@ -3824,7 +3840,12 @@ def cmd_view(args) -> int:
         return 0
     # default: write a snapshot file next to .sapper and tell the user where it is
     out = Path(args.out) if args.out else (store.root.parent / "sapper-graph.html")
-    out.write_text(_render_static_html(store), encoding="utf-8")
+    html = _render_static_html(store)
+    try:
+        with out.open("x", encoding="utf-8") as fh:
+            fh.write(html)
+    except FileExistsError as exc:
+        raise FGError(f"{out} already exists; choose a different --out path") from exc
     # try to open it in the default browser (best-effort, non-fatal)
     opened = _try_open(out)
     print(f"wrote {out}")
@@ -5038,6 +5059,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except BrokenPipeError:
         return 0
+    except (OSError, UnicodeError) as exc:
+        sys.stderr.write(f"sapper: {exc}\n")
+        return 1
 
 
 if __name__ == "__main__":
