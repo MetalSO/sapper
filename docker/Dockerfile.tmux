@@ -7,8 +7,20 @@
 FROM sapper-agent:latest
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends tmux \
-    && rm -rf /var/lib/apt/lists/*
+# Re-pin the apt mirror for this layer (it also repairs older base layers that
+# still carry the stock /etc/apt/sources.list.d/kali.sources next to a dead
+# mirror). apt-net.sh probes the candidates, and the cache mounts let a retry
+# resume instead of re-downloading tmux and its libs.
+ARG APT_MIRROR=auto
+ARG SAPPER_APT_DIRECT=0
+COPY docker/apt-net.sh /usr/local/bin/apt-net.sh
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    sh /usr/local/bin/apt-net.sh "$APT_MIRROR" \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends tmux \
+    && apt-get clean
 
 COPY docker/tmux-drive.sh      /opt/sapper/docker/tmux-drive.sh
 COPY docker/entrypoint-tmux.sh /usr/local/bin/sapper-entrypoint

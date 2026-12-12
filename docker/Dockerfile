@@ -7,8 +7,21 @@
 #   - logs/trace are NOT viewable -> the image must fail loud, never hang
 #
 # Build:  docker build -f docker/Dockerfile -t sapper-agent:latest .
+#         (or the wrapper: docker/build-all.sh | docker/build-all.ps1)
 # Export: bash docker/build.sh          ->  dist/sapper-agent.tar.gz
-FROM kalilinux/kali-rolling:latest
+#
+# APT notes (read before touching the install layers):
+#   * the mirror is resolved at build time by docker/apt-net.sh - it probes
+#     aliyun/ustc/tuna/kali.download and takes the first one that answers.
+#     Hard-coding a mirror is what broke the 2026-12-12 build: TUNA returned
+#     403 to this network after ~26 minutes of downloads.
+#   * every apt RUN carries BuildKit cache mounts for /var/cache/apt and
+#     /var/lib/apt/lists, so a dropped connection resumes from the downloaded
+#     .deb files instead of starting the toolchain over.
+#   * the install is split in three groups: a failure in the slow offensive
+#     group does not throw away the interpreter/base-tool group below it.
+ARG KALI_IMAGE=kalilinux/kali-rolling:latest
+FROM ${KALI_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH="/home/agent/.local/bin:${PATH}" \
@@ -20,13 +33,19 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SAPPER_RETRY_MODEL=3 \
     SAPPER_ROOT=/work/runs
 
+# --- apt transport: reachable mirror + retries + doc-free unpacking ---------
+ARG APT_MIRROR=auto
+ARG SAPPER_APT_DIRECT=0
+COPY docker/apt-net.sh /usr/local/bin/apt-net.sh
+RUN sh /usr/local/bin/apt-net.sh "$APT_MIRROR"
+
 # --- offensive tooling (kali repo, curated to stay < 3GB) -------------------
-# Pin a reliable mirror: the default http.kali.org redirect can land on
-# mirrors that fail to resolve in build sandboxes.
-RUN echo 'deb http://mirrors.tuna.tsinghua.edu.cn/kali kali-rolling main contrib non-free non-free-firmware' \
-        > /etc/apt/sources.list \
-    && echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# group 1/3 - shell, interpreters, build plumbing
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -rf /var/lib/apt/lists/* \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
         ca-certificates curl wget git jq unzip zip file xxd less vim \
         procps psmisc lsof tcpdump iproute2 iputils-ping net-tools \
         python3 python3-pip \
@@ -34,6 +53,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         netcat-traditional socat \
         dnsutils whois \
         openssl \
+        sudo
+
+# group 2/3 - the big one: scanners, web fuzzers, crypto/pwn, db clients, AD
+# (this is where the network usually dies, hence its own layer + cache mounts)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends \
         nmap masscan \
         whatweb wafw00f nikto \
         gobuster ffuf dirb wfuzz \
@@ -47,16 +74,43 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ldap-utils \
         enum4linux \
         responder impacket-scripts \
-        proxychains4 \
-        seclists \
-        sudo \
-    && rm -rf /var/lib/apt/lists/* \
+        proxychains4
+
+# group 3/3 - wordlists + the only trimming that still saves space
+# (files deleted in a later layer stay in the lower layer; see apt-net.sh)
+#
+# seclists is a SINGLE 559 MB .deb. apt cannot resume a partial download, so on
+# a ~300 KB/s link every failed attempt paid the full price again. fetch-resume.py
+# pulls it in parallel chunks into the apt cache mount (which survives failed
+# builds) and keeps a .state file: an interrupted attempt continues where it
+# stopped instead of restarting. Verified: identical sha256 to a plain fetch.
+# The local file is installed with dpkg: "apt-get install ./file.deb" still tries
+# the repo URI first, which on a slow link costs minutes of Ign/retry before it
+# gives up and uses the file that is already on disk.
+COPY docker/fetch-resume.py /usr/local/bin/fetch-resume.py
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -rf /var/lib/apt/lists/* \
+    && apt-get update \
+    && LINE=$(apt-get install --print-uris -y --no-install-recommends seclists \
+             | grep -E "seclists.*\.deb" | head -1) \
+    && URL=$(printf '%s' "$LINE" | sed -n "s/^'\([^']*\)'.*/\1/p") \
+    && SHA=$(apt-cache show seclists | sed -n 's/^SHA256: *//p' | head -1) \
+    && echo "apt-net: seclists -> ${URL:-<already installed>} ${SHA:+sha256=$SHA}" \
+    && if [ -n "$URL" ]; then \
+         python3 /usr/local/bin/fetch-resume.py "$URL" \
+                 /var/cache/apt/sapper/seclists.deb \
+                 --connections 8 --sha256 "$SHA" \
+         && dpkg -i /var/cache/apt/sapper/seclists.deb; \
+       else \
+         apt-get install -y --no-install-recommends seclists; \
+       fi \
     && du -sh /usr/share/seclists \
     && rm -rf /usr/share/seclists/IOCs \
               /usr/share/seclists/Misc /usr/share/seclists/Username_Lists \
               /usr/share/seclists/Discovery/DNS \
-    && rm -rf /usr/share/doc /usr/share/man /usr/share/vim/vim*/doc \
-    && du -sh /usr/share/seclists
+    && du -sh /usr/share/seclists \
+    && apt-get clean
 
 # nuclei (Go release) — CVE-template runner referenced by the kb.
 # The zip is downloaded on the host (proxy) and shipped via build context:
@@ -68,7 +122,14 @@ RUN unzip -o /tmp/nuclei.zip -d /usr/local/bin nuclei \
 # --- model CLI --------------------------------------------------------------
 # --allow-scripts: kali's npm blocks postinstall by default, but claude-code
 # ships a native binary that its postinstall (node install.cjs) must fetch.
+# registry.npmjs.org resets connections on this network often enough to kill the
+# build (ECONNRESET, 2026-12-12): retry with backoff, then fall back to the
+# domestic mirror before giving up.
 RUN npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
+        --fetch-retries 5 --fetch-retry-maxtimeout 120000 --fetch-timeout 300000 \
+    || npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code \
+        --registry https://registry.npmmirror.com \
+        --fetch-retries 5 --fetch-retry-maxtimeout 120000 --fetch-timeout 300000 \
     && claude --version \
     && npm cache clean --force
 

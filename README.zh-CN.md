@@ -191,6 +191,25 @@ powershell -ExecutionPolicy Bypass -File docker\build-all.ps1
 | 2  | `docker/Dockerfile.tmux`      | `sapper-agent:tmux`   | 在第 1 层之上加 tmux，让多个 AI 能在各自窗口里并行工作                |
 | 3  | `docker/Dockerfile.commander` | `sapper:latest`       | 在第 2 层之上加 AI 指挥官、工作器、看门狗、更多工具和离线知识库。**实际运行的就是它** |
 
+两个一键脚本都是**一层一层构建**：哪层失败就重试哪层，每次尝试都写进
+`docker/build-logs/`。第 1 层装工具链时断网，不用从头再来：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1 -Layer base -Mirror aliyun
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1 -Layer tmux,commander
+```
+
+```bash
+bash docker/build-all.sh --layer base --mirror aliyun
+bash docker/build-all.sh --layer tmux,commander
+```
+
+apt 源改由构建过程内**探测选择**（`docker/apt-net.sh`：aliyun → ustc → tuna →
+kali.download，谁先应答用谁）。写死一个源正是这次构建失败的原因——该源下线或
+返回 403 时，整层下载全废。`-Mirror`/`--mirror` 可指定其中某一个，
+`-DirectApt`/`--direct-apt` 让它绕过 Docker Desktop 代理直连（国内源直连通常更
+快）。下载的 `.deb` 存在 BuildKit 缓存挂载里，重试是接着下，不是重来。
+
 手动构建时按同样的顺序执行：
 
 ```bash

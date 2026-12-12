@@ -26,18 +26,30 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-docker info 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "run-ctfd: Docker is not running (start Docker Desktop first)"
+# docker writes to stderr on purpose; with $ErrorActionPreference=Stop a plain
+# "2>$null" turns that into a terminating RemoteException and the checks below
+# never report what actually failed (the image-missing branch was unreachable).
+# Run those probes with the preference lowered, and judge $LASTEXITCODE instead.
+function Get-DockerExitCode {
+    param([string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    & docker @Arguments 2>&1 | Out-Null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    return $code
+}
+
+if ((Get-DockerExitCode @("info")) -ne 0) {
+    Write-Host "run-ctfd: Docker is not running (start Docker Desktop first)" -ForegroundColor Red
     exit 1
 }
-docker image inspect $Image 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "run-ctfd: image $Image not found - build it first: powershell -ExecutionPolicy Bypass -File docker\build-all.ps1"
+if ((Get-DockerExitCode @("image", "inspect", $Image)) -ne 0) {
+    Write-Host "run-ctfd: image $Image not found - build it first: powershell -ExecutionPolicy Bypass -File docker\build-all.ps1" -ForegroundColor Red
     exit 1
 }
 
-docker rm -f $Name 2>$null | Out-Null
+$null = Get-DockerExitCode @("rm", "-f", $Name)
 
 $runArgs = @("run", "-d", "--name", $Name)
 if ($DataDir -ne "") {

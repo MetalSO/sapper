@@ -10,14 +10,24 @@ USER root
 # Arsenal layer (mounted here instead of the base image so the base stays cached):
 # stego/forensics, pwn, DB clients, wordlists kept, crypto stack. Compiled extras
 # are fault-tolerant (stdlib+sympy covers most crypto without them).
-# env -u: the docker daemon injects a 7890 proxy into build containers; routing
-# the TUNA mirror (domestic) through it is the 260KB/s crawl — go DIRECT.
-RUN env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
-    apt-get update && env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
-    apt-get install -y --no-install-recommends \
+#
+# Mirror resolution goes through apt-net.sh (probes aliyun/ustc/tuna/kali.download
+# and drops the stock kali.sources). The old "env -u http_proxy" trick assumed
+# the daemon injects a slow 7890 proxy; pass -DirectApt / SAPPER_APT_DIRECT=1
+# instead - apt-net.sh then writes a per-host DIRECT rule and leaves every other
+# host on the proxy.
+ARG APT_MIRROR=auto
+ARG SAPPER_APT_DIRECT=0
+COPY docker/apt-net.sh /usr/local/bin/apt-net.sh
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    sh /usr/local/bin/apt-net.sh "$APT_MIRROR" \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
         binwalk steghide exiftool redis-tools default-mysql-client postgresql-client \
         gdb checksec libgmp-dev libmpfr-dev \
-    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean \
     && pip3 install --no-cache-dir --break-system-packages pycryptodome sympy ROPgadget \
     && (pip3 install --no-cache-dir --break-system-packages gmpy2 z3-solver \
         || echo "WARN: gmpy2/z3 unavailable - continuing")

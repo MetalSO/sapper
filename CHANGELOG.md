@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — 2026-12-12
+
+### Build pipeline: mirror probe + resumable apt (layer-1 build failure)
+
+- Symptom: `docker build` died after 1583 s of downloads with
+  `Unable to connect to mirrors.tuna.tsinghua.edu.cn:80` / `403 Forbidden`.
+  Three causes, all fixed here: the apt mirror was hard-coded (TUNA stopped
+  serving this network), apt had no download cache (any drop threw away the
+  whole ~1.4 GB toolchain), and `-NoCache` hit all three layers at once.
+- New `docker/apt-net.sh`: probes `aliyun -> ustc -> tuna -> kali.download`,
+  keeps the first mirror that actually serves `kali-rolling/Release`, removes
+  the stock `kali.sources` (http.kali.org 502s behind the build proxy), sets
+  `Acquire::Retries=10` + timeouts + ForceIPv4, can put the chosen mirror
+  DIRECT while every other host stays proxied (`SAPPER_APT_DIRECT=1`), and
+  stops `/usr/share/{doc,man,info}` from being unpacked at all
+  (`dpkg path-exclude`) instead of deleting them in a later layer, where they
+  would only become whiteouts.
+- `docker/Dockerfile`, `Dockerfile.tmux`, `Dockerfile.commander`: BuildKit
+  cache mounts on `/var/cache/apt` + `/var/lib/apt/lists` so a retry resumes
+  from the downloaded `.deb` files; the monolithic install is split into
+  three groups (base tools / offensive tooling / wordlists); `FROM ${KALI_IMAGE}`
+  lets the base be pinned by digest without editing the file.
+- `docker/build-all.ps1` rewritten: `-Layer base|tmux|commander|all`,
+  `-Mirror`, `-DirectApt`, `-Retry` (default 2), `-Verify` (boots the image
+  once and checks nmap/tmux/python-extras/claude), `-DryRun`; per-attempt logs
+  under `docker/build-logs/`; `--progress=plain`; explicit `$LASTEXITCODE`
+  checks. `docker info 2>$null | Out-Null` under `$ErrorActionPreference=Stop`
+  raises a terminating `RemoteException` the moment docker writes to stderr —
+  which is exactly how the real apt error stayed invisible. `build-all.sh`
+  gained the same flags.
+- `docker/run-ctfd.ps1` / `docker/run-ltsec.ps1`: same stderr/Stop trap fixed,
+  so "image ... not found - build it first" is reachable again instead of a
+  bare `RemoteException`.
+
 ## Unreleased — 2026-12-11
 
 ### Unified flag-submission semantics (score-critical fixes)

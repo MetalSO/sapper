@@ -283,6 +283,27 @@ You only ever run the top one; the two below it are build-cache layers:
 | 2 | `docker/Dockerfile.tmux` | `sapper-agent:tmux` | tmux, so several AIs can work in parallel windows |
 | 3 | `docker/Dockerfile.commander` | `sapper:latest` | the AI commander, worker, watchdog, extra tools and the offline KB. **This is the image you run** |
 
+Both wrappers build **one layer at a time**, retry the layer that broke, and log
+every attempt to `docker/build-logs/`. If the Kali toolchain layer dies on the
+network, you do not have to start over:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1 -Layer base -Mirror aliyun
+powershell -ExecutionPolicy Bypass -File docker\build-all.ps1 -Layer tmux,commander
+```
+
+```bash
+bash docker/build-all.sh --layer base --mirror aliyun
+bash docker/build-all.sh --layer tmux,commander
+```
+
+The apt mirror is probed inside the build (`docker/apt-net.sh`: aliyun → ustc →
+tuna → kali.download, first one that answers wins), because a hard-coded mirror
+is what breaks the build when that mirror goes down or starts returning 403.
+`--mirror`/`-Mirror` pins one, `--direct-apt`/`-DirectApt` bypasses the Docker
+Desktop proxy for it (domestic mirrors are usually faster direct). apt downloads
+are kept in a BuildKit cache mount, so a retry resumes from the `.deb` files.
+
 Manual build, same order:
 
 ```bash

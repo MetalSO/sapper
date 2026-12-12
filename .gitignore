@@ -18,6 +18,7 @@ fact-graph.html
 # Stray session logs / scratch
 agents/
 *.log
+docker/build-logs/
 .DS_Store
 .idea/
 .vscode/
