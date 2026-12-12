@@ -23,9 +23,11 @@ equally usable for ordinary multi-step agent work.
 - `sapper fact -k service -d host=10.0.2.15 -d port=80` — typed facts
 - `sapper flag "flag{...}" -c c01 [--submit]` — flag ledger (dedupe,
   record-before-submit, submitted/rejected lifecycle)
-- `sapper arena init|challenges|start|stop|submit|hint` — competition
-  platform API bridge, endpoints in `.sapper/arena.json`, token via
-  `ENV:SAPPER_ARENA_TOKEN`; `hint` reminds about the -10% score cost
+- `sapper arena init|challenges|start|stop|submit|hint|submit-paper` — competition
+  platform API bridge (TSecBench / CTFd cookie / LTSec `X-Token`), endpoints in
+  `.sapper/arena.json`; `hint` reminds about the -10% score cost. LTSec theory
+  uses `LTSEC_TOKEN` + `LTSEC_MATCH_HASH`; `submit-paper --yes` is the only
+  whole-paper submission path and is never triggered by `stop`
 - `sapper auto --deadline 2026-10-17T13:00:00` (or `--minutes N`) —
   slot-clock budgets injected into the commander prompt
 - `sapper sweep --root runs --minutes-per 20 --deadline ...` — round-robin

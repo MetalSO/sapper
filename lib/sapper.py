@@ -1748,6 +1748,10 @@ def _load_ctfd_module():
     return _load_lib_module("ctfd")
 
 
+def _load_ltsec_module():
+    return _load_lib_module("ltsec")
+
+
 def _platform_for(store_root: Path) -> str:
     """Platform selection: env SAPPER_PLATFORM > .sapper/arena.json
     "platform" field > "tsecbench" (backward compatible default)."""
@@ -1774,6 +1778,12 @@ def _arena_client(store: Store):
             return ctfd.CTFdClient.load(store.root)
         except ctfd.ArenaError as exc:
             raise FGError(str(exc)) from exc
+    if platform == "ltsec":
+        ltsec = _load_ltsec_module()
+        try:
+            return ltsec.LtsecClient.load(store.root)
+        except ltsec.ArenaError as exc:
+            raise FGError(str(exc)) from exc
     arena = _load_arena_module()
     try:
         return arena.ArenaClient.load(store.root)
@@ -1794,9 +1804,10 @@ def _submit_verdict(reply: object) -> str:
     """Unified submit judgement shared by cmd_flag / _bench_submit_recorded
     (and mirrored in docker/commander/worker.sh finish_flags):
 
-      'submitted' — the platform EXPLICITLY confirmed the flag correct:
-                    TSecBench {"status": 200}, CTFd {"correct": true} or
-                    status "correct" / "already_correct".
+      'submitted' — the platform accepted the answer and no further retry
+                    is needed: TSecBench {"status": 200}, CTFd {"correct":
+                    true} / status "correct" / "already_correct", LTSec theory
+                    status "committed" (saved for final grading) / "correct".
       'rejected'  — the platform EXPLICITLY refused the flag:
                     CTFd status "incorrect"/"wrong"/"invalid",
                     correct is False with no other signal, TSecBench
@@ -1813,7 +1824,7 @@ def _submit_verdict(reply: object) -> str:
     status = reply.get("status")
     if isinstance(status, str):
         s = status.strip().lower()
-        if s in ("correct", "already_correct"):
+        if s in ("correct", "already_correct", "committed"):
             return "submitted"
         if s in ("incorrect", "wrong", "invalid"):
             return "rejected"
@@ -1828,7 +1839,13 @@ def _submit_verdict(reply: object) -> str:
 
 
 def _submit_error_is_duplicate(exc: Exception) -> bool:
-    """409 / 'already ...' means the flag WAS accepted earlier."""
+    """409 / 'already ...' means the flag WAS accepted earlier.
+
+    LTSec's already_submitted is different: the whole theory paper is closed,
+    so this particular answer was NOT saved and must not be marked accepted.
+    """
+    if getattr(exc, "code", None) == "already_submitted":
+        return False
     return getattr(exc, "status", None) == 409 or "already" in str(exc).lower()
 
 
@@ -1899,7 +1916,7 @@ def cmd_arena(args) -> int:
         if path.exists():
             raise FGError(f"arena config already exists: {path}")
         written = arena.ArenaClient.write_template(store.root)
-        print(f"wrote {written} — set \"platform\" (tsecbench|ctfd) and fill in "
+        print(f"wrote {written} — set \"platform\" (tsecbench|ctfd|ltsec) and fill in "
               f"the matching credentials (env vars take precedence)")
         return 0
     store.require()
@@ -1913,6 +1930,12 @@ def cmd_arena(args) -> int:
         reply = client.close_challenge(args.challenge_id)
     elif action == "submit":
         reply = client.submit_flag(args.challenge_id, args.flag)
+    elif action == "submit-paper":
+        if _platform_for(store.root) != "ltsec":
+            raise FGError("submit-paper is only available in ltsec mode")
+        if not args.yes:
+            raise FGError("submit-paper finally submits the theory paper; rerun with --yes")
+        reply = client.submit_paper()
     elif action == "hint":
         if _platform_for(store.root) == "tsecbench":
             print("sapper: note — official rules deduct score for hints (-10%); "
@@ -4808,14 +4831,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_flag)
 
     sp = sub.add_parser(
-        "arena", help="competition platform bridge (TSecBench-style API)"
+        "arena", help="competition platform bridge (TSecBench / CTFd / LTSec)"
     )
     sp.add_argument(
-        "action", choices=["init", "challenges", "start", "stop", "submit", "hint"],
-        help="init: write .sapper/arena.json template; others call the platform API",
+        "action", choices=["init", "challenges", "start", "stop", "submit", "hint", "submit-paper"],
+        help="init: write .sapper/arena.json template; others call the platform API; "
+             "submit-paper: finally submit the LTSec theory paper (requires --yes)",
     )
     sp.add_argument("challenge_id", nargs="?", default=None, help="challenge id")
     sp.add_argument("--flag", default=None, help="flag value (for submit)")
+    sp.add_argument("--yes", action="store_true", help="confirm final theory paper submission")
     sp.set_defaults(func=cmd_arena)
 
     sp = sub.add_parser(

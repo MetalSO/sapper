@@ -129,13 +129,16 @@ class ArenaClient:
             },
             "_comment": (
                 "platform: ctfd (cookie auth, e.g. ctf.show) | tsecbench "
-                "(BENCHMARK_TOKEN header, hosted mode). For tsecbench hosted "
-                "runs the platform injects BENCHMARK_BASE_URL/BENCHMARK_TOKEN "
-                "and this file is only a local override; for ctfd set "
-                "CTF_BASE_URL/CTF_COOKIE env or base_url/cookie here. "
-                "\"cookie\" accepts ENV:VARNAME or a literal string; \"paths\" "
-                "overrides are optional — delete the whole block to use "
-                "built-in defaults."
+                "(BENCHMARK_TOKEN header, hosted mode) | ltsec (X-Token "
+                "header, theory paper). For tsecbench hosted runs the "
+                "platform injects BENCHMARK_BASE_URL/BENCHMARK_TOKEN and "
+                "this file is only a local override; for ctfd set "
+                "CTF_BASE_URL/CTF_COOKIE env or base_url/cookie here; for "
+                "ltsec set LTSEC_BASE_URL/LTSEC_TOKEN/LTSEC_MATCH_HASH env "
+                "or base_url/token/match_hash here (optional cookie). "
+                "\"cookie\" and \"token\" accept ENV:VARNAME or a literal "
+                "string; \"paths\" overrides are optional — delete the whole "
+                "block to use built-in defaults."
             ),
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path

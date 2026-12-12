@@ -1,13 +1,14 @@
 # 环境变量与运行配置
 
-两种平台模式，由 `SAPPER_PLATFORM` 选择：
+三种平台模式，由 `SAPPER_PLATFORM` 选择：
 
 | 模式 | 取值 | 平台凭据 | 说明 |
 |---|---|---|---|
 | TSecBench 托管模式（默认） | 不设置或 `tsecbench` | `BENCHMARK_BASE_URL` / `BENCHMARK_TOKEN`（平台自动注入） | 见第一、二节 |
 | CTFd 平台模式 | `ctfd` | `CTF_BASE_URL` / `CTF_COOKIE`（自己填写） | 见第三节，完整操作步骤见 README「六、快速开始」 |
+| LTSec 理论赛模式 | `ltsec` | `LTSEC_TOKEN` / `LTSEC_MATCH_HASH`（自己填写） | 认证使用 `X-Token` 请求头，见下节 |
 
-两种模式共用模型网关配置（第二节）和预算参数。所有变量都通过 `docker run -e` 在**运行时**传入，不要写进镜像。
+三种模式共用模型网关配置（第二节）和预算参数。所有变量都通过 `docker run -e` 在**运行时**传入，不要写进镜像。
 
 ---
 
@@ -137,9 +138,39 @@ Cookie 有时效。过期后日志会出现 `cannot reach .../api/v1/challenges`
 - 平台上已解出的题目会被跳过。
 - 日志不会输出 Cookie 内容，只记录其长度。
 
-# 第三部分：容器启动流程（两种模式通用）
+# 第二部分补充：LTSec 理论赛模式（X-Token 鉴权）
 
-1. 校验平台凭据（ctfd 模式查 `CTF_*`，否则查 `BENCHMARK_*`）与模型网关环境变量，缺失立刻退出并在日志里说明原因
+从浏览器登录后的请求中复制 `X-Token`，以及 `/api/v1/match/theory/task?hash=...` 的 `hash` 值。认证由 `X-Token` 完成，`Cookie` 只是可选辅助头，不是必需凭据。
+
+```bash
+LTSEC_TOKEN="..." LTSEC_MATCH_HASH="..." ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ltsec.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Token "..." -MatchHash "..." -AuthToken "你的Key"
+```
+
+| KEY | 默认 | 说明 |
+|---|---|---|
+| `LTSEC_BASE_URL` | `https://jdxab.ltsec.com` | 平台基址 |
+| `LTSEC_TOKEN` | 必填 | 放在 `X-Token` 请求头，日志只记录长度 |
+| `LTSEC_MATCH_HASH` | 必填 | 比赛 UUID，作为 `hash` 查询参数 |
+| `LTSEC_COOKIE` | 空 | 可选的辅助 Cookie 头 |
+| `LTSEC_PATH_TASK` | `/api/v1/match/theory/task` | 拉取理论题试卷 |
+| `LTSEC_PATH_COMMIT` | `/api/v1/match/theory/task/commit` | 保存单题答案 |
+| `LTSEC_PATH_SUBMIT` | `/api/v1/match/theory/task/submit` | 整卷提交，仅显式命令使用 |
+
+工作方式：试卷中的每道题映射为一个无远程容器的 sapper challenge；`sapper flag "B" -c <题号> --submit` 保存单选/判断答案，多选使用逗号分隔（如 `A,C,D`），填空/简答直接传文本。保存成功记为 `submitted`，等待平台最终判分。
+
+**整卷提交不会由 worker、watchdog 或 `arena stop` 自动触发。** 确认所有答案后，才显式执行：
+
+```bash
+sapper arena submit-paper --yes
+```
+
+# 第三部分：容器启动流程（三种模式通用）
+
+1. 校验平台凭据（ctfd 查 `CTF_*`，ltsec 查 `LTSEC_TOKEN` / `LTSEC_MATCH_HASH`，否则查 `BENCHMARK_*`）与模型网关环境变量，缺失立刻退出并在日志里说明原因
 2. 平台连通性探测，以及一次模型调用的冒烟测试
 3. 启动 AI 指挥官和看门狗。指挥官按军规循环工作：查看战况看板 → 决定做哪道题 → 为该题启动靶机容器并派出解题 AI → 提交 flag → 关闭靶机容器；时间预算用尽时由看门狗统一收尾
 4. 以非特权用户运行；密钥全部来自环境变量，镜像本身不含任何密钥或解题记录

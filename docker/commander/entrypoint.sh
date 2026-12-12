@@ -30,13 +30,20 @@ CMD_HOME="$ROOT/commander-home"
 WATCHDOG=/opt/sapper/docker/commander/watchdog.sh
 
 # ---- 1. required env (platform + model gateway) ----------------------------
-# Two platform modes:
+# Platform modes:
 #   tsecbench (default) — hosted TSecBench: platform injects BENCHMARK_*.
 #   ctfd — generic CTFd (e.g. ctf.show): cookie auth via CTF_BASE_URL/CTF_COOKIE.
+#   ltsec — LTSec theory competition: X-Token auth, optional auxiliary cookie.
 PLATFORM="${SAPPER_PLATFORM:-tsecbench}"
 if [[ "$PLATFORM" == "ctfd" ]]; then
   [[ -n "${CTF_BASE_URL:-}" ]] || die "CTF_BASE_URL is not set (ctfd mode)"
   [[ -n "${CTF_COOKIE:-}" ]] || die "CTF_COOKIE is not set (ctfd mode)"
+elif [[ "$PLATFORM" == "ltsec" ]]; then
+  LTSEC_BASE_URL="${LTSEC_BASE_URL:-https://jdxab.ltsec.com}"
+  [[ -n "${LTSEC_TOKEN:-}" ]] || die "LTSEC_TOKEN is not set (ltsec mode)"
+  [[ -n "${LTSEC_MATCH_HASH:-}" ]] || die "LTSEC_MATCH_HASH is not set (ltsec mode)"
+  export LTSEC_BASE_URL LTSEC_TOKEN LTSEC_MATCH_HASH
+  [[ -z "${LTSEC_COOKIE:-}" ]] || export LTSEC_COOKIE
 else
   [[ -n "${BENCHMARK_BASE_URL:-}" ]] || die "BENCHMARK_BASE_URL is not set"
   [[ -n "${BENCHMARK_TOKEN:-}" ]] || die "BENCHMARK_TOKEN is not set"
@@ -107,6 +114,20 @@ else
     *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
   esac
 fi
+if [[ "$PLATFORM" == "ltsec" ]]; then
+  LTSEC_TASK_PATH="${LTSEC_PATH_TASK:-/api/v1/match/theory/task}"
+  log "platform = $LTSEC_BASE_URL (ltsec mode, X-Token length ${#LTSEC_TOKEN}, cookie $([[ -n "${LTSEC_COOKIE:-}" ]] && echo present || echo absent))"
+  ltsec_curl=(-H "X-Token: $LTSEC_TOKEN" -H "Accept: application/json, text/plain, */*")
+  [[ -z "${LTSEC_COOKIE:-}" ]] || ltsec_curl+=(-H "Cookie: $LTSEC_COOKIE")
+  preflight_code="$(curl -s -o /tmp/ltsec_preflight.json -w '%{http_code}' --max-time 20 \
+        "${ltsec_curl[@]}" --get --data-urlencode "hash=$LTSEC_MATCH_HASH" \
+        "$LTSEC_BASE_URL$LTSEC_TASK_PATH" || true)"
+  if [[ "$preflight_code" =~ ^2 ]] && grep -Eq '"code"[[:space:]]*:[[:space:]]*1' /tmp/ltsec_preflight.json 2>/dev/null; then
+    log "platform reachable (HTTP $preflight_code)"
+  else
+    die "cannot reach $LTSEC_BASE_URL$LTSEC_TASK_PATH (HTTP $preflight_code; check LTSEC_TOKEN / LTSEC_MATCH_HASH freshness)"
+  fi
+fi
 
 log "model CLI smoke test…"
 if ! printf 'reply with the single word: ok' \
@@ -160,7 +181,9 @@ done
 printf '%s' "$pane" | grep -q '❯' || log "WARNING: commander input box never appeared (watchdog will retry)"
 
 # ---- 7. bootstrap prompt ---------------------------------------------------
-bootstrap="You are the autonomous field commander of a pentest campaign (TSecBench). Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. First read $ROOT/commander-state.md if it exists — it is your handover from a previous incarnation; if it does not exist, start commanding from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the deadline. Work fully autonomously, never ask questions. Begin now."
+campaign="a pentest campaign (TSecBench)"
+[[ "$PLATFORM" == "ltsec" ]] && campaign="an autonomous theory-competition campaign (LTSec X-Token mode; answer the questions, never attack the platform)"
+bootstrap="You are the autonomous field commander of $campaign. Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. First read $ROOT/commander-state.md if it exists — it is your handover from a previous incarnation; if it does not exist, start commanding from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the deadline. Work fully autonomously, never ask questions. Begin now."
 if printf '%s' "$pane" | grep -q '❯'; then
   send_literal commander "$bootstrap"
   sleep 3

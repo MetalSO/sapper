@@ -154,6 +154,23 @@ class TestWatchdogStaticContracts(unittest.TestCase):
         for p in (ENTRYPOINT, WATCHDOG, WORKER):
             self.assertNotIn(b"\r", p.read_bytes(), f"{p.name} contains CR")
 
+    def test_ltsec_x_token_is_wired_into_all_runtime_paths(self):
+        for path in (WORKER, WATCHDOG):
+            src = path.read_text(encoding="utf-8")
+            self.assertEqual(src.count('platform == "ltsec"'), 2, path)
+            self.assertIn("SAPPER_LTSEC_LIB", src)
+            self.assertEqual(src.count("m.LtsecClient.load"), 2, path)
+            self.assertIn('"committed"', src)
+            for key in ("LTSEC_BASE_URL", "LTSEC_TOKEN", "LTSEC_MATCH_HASH",
+                        "LTSEC_PATH_TASK", "LTSEC_PATH_COMMIT"):
+                self.assertIn(key, src)
+        entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn('H "X-Token: $LTSEC_TOKEN"', entrypoint)
+        self.assertIn("LTSEC_MATCH_HASH is not set", entrypoint)
+        self.assertIn("X-Token length", entrypoint)
+        self.assertNotIn("submit-paper", WORKER.read_text(encoding="utf-8"))
+        self.assertNotIn("submit-paper", WATCHDOG.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

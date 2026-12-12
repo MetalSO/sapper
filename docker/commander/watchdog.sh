@@ -61,16 +61,22 @@ NOW() { date +%s; }
 
 declare -A mode restarts enter_tries mission_restarts last_activity placeholder_since cooldown_log
 
-# ---- arena helper (platform-aware: SAPPER_PLATFORM=ctfd loads the CTFd
-#      cookie-auth client, otherwise the TSecBench token client) ----------------
+# ---- arena helper (platform-aware: ctfd loads the CTFd cookie client,
+#      ltsec loads the LTSec X-Token theory client) -----------------------------
 arena() {
   python3 - "$@" <<'PYEOF2'
 import importlib.util, json, os, sys
-if os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower() == "ctfd":
+platform = os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower()
+if platform == "ctfd":
     spec = importlib.util.spec_from_file_location(
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     c = m.CTFdClient.load(None)
+elif platform == "ltsec":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.LtsecClient.load(None)
 else:
     spec = importlib.util.spec_from_file_location(
         "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
@@ -223,11 +229,17 @@ def save_fact(fact, path):
 
 code = sys.argv[1]
 root = os.environ.get("SAPPER_ROOT", "/work/runs")
-if os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower() == "ctfd":
+platform = os.environ.get("SAPPER_PLATFORM", "tsecbench").strip().lower()
+if platform == "ctfd":
     spec = importlib.util.spec_from_file_location(
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     load_client = m.CTFdClient.load
+elif platform == "ltsec":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.LtsecClient.load
 else:
     spec = importlib.util.spec_from_file_location(
         "arena", os.environ.get("SAPPER_ARENA_LIB", "/opt/sapper/lib/arena.py"))
@@ -256,7 +268,7 @@ for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
         st = r.get("status") if isinstance(r, dict) else None
         if isinstance(st, str):
             s = st.strip().lower()
-            if s in ("correct", "already_correct"):
+            if s in ("correct", "already_correct", "committed"):
                 v = "submitted"
             elif s in ("incorrect", "wrong", "invalid"):
                 v = "rejected"
@@ -275,7 +287,9 @@ for path in sorted(glob.glob(f"{root}/{code}/.sapper/facts/*.json")):
         print(f"[finish] {code}: submit {data['value'][:24]}… -> {v}")
     except Exception as exc:
         msg = str(exc)
-        if getattr(exc, "status", None) == 409 or "already" in msg.lower():
+        if getattr(exc, "code", None) == "already_submitted":
+            print(f"[finish] {code}: theory paper already closed — answer kept recorded")
+        elif getattr(exc, "status", None) == 409 or "already" in msg.lower():
             # duplicate submit = the flag WAS accepted earlier: absorb it
             fact["data"]["status"] = "submitted"
             save_fact(fact, path)
@@ -338,7 +352,9 @@ sync_session_env() {  # tmux panes inherit the SESSION environment, NOT this
            BENCHMARK_BASE_URL BENCHMARK_TOKEN \
            CTF_BASE_URL CTF_COOKIE CTF_PATH_LIST CTF_PATH_DETAIL \
            CTF_PATH_ATTEMPT CTF_PATH_INSTANCE CTF_PATH_NONCE_PAGE \
-           CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S; do
+           CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S \
+           LTSEC_BASE_URL LTSEC_TOKEN LTSEC_MATCH_HASH LTSEC_COOKIE \
+           LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO; do
     v=${!k:-}
     [[ -n "$v" ]] && tmux set-environment -t "$SESSION" "$k" "$v" >/dev/null 2>&1 || true
   done
