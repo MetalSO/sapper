@@ -1,13 +1,21 @@
-# run-ltsec.ps1 - start sapper against an LTSec theory competition (X-Token auth).
+# run-ltsec.ps1 - start sapper against an LTSec theory or Jeopardy competition (X-Token auth).
 #
-#   powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Token "..." -MatchHash "..." -AuthToken "sk-..."
+#   powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Mode jeopardy -Token "..." -MatchUrl "https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" -AuthToken "sk-..."
+#
+# -MatchUrl accepts the competition page link; its UUID is used as the match
+# hash. -MatchHash (a bare UUID) is still accepted; do not pass both.
 param(
     [Parameter(Mandatory = $true)][string]$Token,
-    [Parameter(Mandatory = $true)][string]$MatchHash,
+    [string]$MatchHash = "",
+    [string]$MatchUrl = "",
     [Parameter(Mandatory = $true)][string]$AuthToken,
+    [ValidateSet("theory", "jeopardy")][string]$Mode = "theory",
     [string]$Cookie = "",
     [string]$BaseUrl = "https://jdxab.ltsec.com",
     [string]$Gateway = "http://host.docker.internal:7863",
+    # Empty = the image default glm-5.3[1m]. SAPPER_MODEL drives the commander
+    # and is the default for the solving workers (SAPPER_MODEL_DS overrides the
+    # worker default; SAPPER_MODEL_FLASH is only the watchdog fallback).
     [string]$Model = "",
     [string]$DataDir = "",
     [int]$Minutes = 470,
@@ -41,13 +49,26 @@ if ((Get-DockerExitCode @("image", "inspect", $Image)) -ne 0) {
 
 $null = Get-DockerExitCode @("rm", "-f", $Name)
 
+$platform = if ($Mode -eq "jeopardy") { "ltsec-jeopardy" } else { "ltsec" }
+if ($MatchHash -eq "" -and $MatchUrl -eq "") {
+    Write-Host "run-ltsec: pass -MatchUrl (the competition page link) or -MatchHash (the match UUID)" -ForegroundColor Red
+    exit 1
+}
+if ($MatchHash -eq "") {
+    $uuid = [regex]::Match($MatchUrl, '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
+    if (-not $uuid.Success) {
+        Write-Host "run-ltsec: no match UUID found in -MatchUrl; expected a link like https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" -ForegroundColor Red
+        exit 1
+    }
+    $MatchHash = $uuid.Value.ToLower()
+}
 $runArgs = @("run", "-d", "--name", $Name)
 if ($DataDir -ne "") {
     if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
     $runArgs += @("-v", "$($DataDir):/work/runs")
 }
 $runArgs += @(
-    "-e", "SAPPER_PLATFORM=ltsec",
+    "-e", "SAPPER_PLATFORM=$platform",
     "-e", "LTSEC_BASE_URL=$BaseUrl",
     "-e", "LTSEC_TOKEN=$Token",
     "-e", "LTSEC_MATCH_HASH=$MatchHash",
@@ -58,7 +79,7 @@ $runArgs += @(
 )
 if ($Cookie -ne "") { $runArgs += @("-e", "LTSEC_COOKIE=$Cookie") }
 if ($Model -ne "") { $runArgs += @("-e", "SAPPER_MODEL=$Model") }
-foreach ($key in @("LTSEC_PATH_TASK", "LTSEC_PATH_COMMIT", "LTSEC_PATH_SUBMIT", "LTSEC_PATH_INFO")) {
+foreach ($key in @("LTSEC_PATH_TASK", "LTSEC_PATH_COMMIT", "LTSEC_PATH_SUBMIT", "LTSEC_PATH_INFO", "LTSEC_JEOPARDY_PATH_TASK", "LTSEC_JEOPARDY_PATH_DETAIL", "LTSEC_JEOPARDY_PATH_CREATE", "LTSEC_JEOPARDY_PATH_DESTROY", "LTSEC_JEOPARDY_PATH_DELAY", "LTSEC_JEOPARDY_PATH_INFO", "LTSEC_JEOPARDY_PATH_ATTACHMENT", "LTSEC_JEOPARDY_PATH_SUBMIT", "LTSEC_JEOPARDY_INSTANCE_WAIT_S", "SAPPER_ATTACHMENT_DOWNLOAD", "SAPPER_PAN_DOWNLOADER", "SAPPER_PAN_DOWNLOAD_CMD", "SAPPER_PAN_TIMEOUT_S", "SAPPER_PAN_DOWNLOAD_LIB", "BAIDUPCS_COOKIES", "BAIDUPCS_CONFIG_HOME", "YOUGET_COOKIES", "YTDLP_COOKIES")) {
     $value = [Environment]::GetEnvironmentVariable($key)
     if ($value) { $runArgs += @("-e", "$key=$value") }
 }
@@ -67,6 +88,9 @@ docker @runArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> started container '$Name'"
-Write-Host "    platform = $BaseUrl   gateway = $Gateway   budget = ${Minutes}m"
+$effectiveModel = $Model
+if ($effectiveModel -eq "") { $effectiveModel = "glm-5.3[1m] (image default)" }
+Write-Host "    platform = $BaseUrl ($Mode)   match = $MatchHash"
+Write-Host "    gateway  = $Gateway   model = $effectiveModel   budget = ${Minutes}m"
 Write-Host "    follow the logs : docker logs -f $Name"
 Write-Host "    watch the panes : docker exec -it $Name tmux attach -t sapper-cmd   (detach: Ctrl-b d)"

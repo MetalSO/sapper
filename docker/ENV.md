@@ -6,9 +6,10 @@
 |---|---|---|---|
 | TSecBench 托管模式（默认） | 不设置或 `tsecbench` | `BENCHMARK_BASE_URL` / `BENCHMARK_TOKEN`（平台自动注入） | 见第一、二节 |
 | CTFd 平台模式 | `ctfd` | `CTF_BASE_URL` / `CTF_COOKIE`（自己填写） | 见第三节，完整操作步骤见 README「六、快速开始」 |
-| LTSec 理论赛模式 | `ltsec` | `LTSEC_TOKEN` / `LTSEC_MATCH_HASH`（自己填写） | 认证使用 `X-Token` 请求头，见下节 |
+| LTSec 理论赛模式 | `ltsec` | `LTSEC_TOKEN` / `LTSEC_MATCH_URL`（比赛页面链接）或 `LTSEC_MATCH_HASH`（自己填写） | 认证使用 `X-Token` 请求头，见下节 |
+| LTSec Jeopardy 模式 | `ltsec-jeopardy` | `LTSEC_TOKEN` / `LTSEC_MATCH_URL`（比赛页面链接）或 `LTSEC_MATCH_HASH`（自己填写） | 夺旗题，支持动态场景启动/销毁与 flag 提交，见下节 |
 
-三种模式共用模型网关配置（第二节）和预算参数。所有变量都通过 `docker run -e` 在**运行时**传入，不要写进镜像。
+四种模式共用模型网关配置（第二节）和预算参数。所有变量都通过 `docker run -e` 在**运行时**传入，不要写进镜像。
 
 ---
 
@@ -138,23 +139,30 @@ Cookie 有时效。过期后日志会出现 `cannot reach .../api/v1/challenges`
 - 平台上已解出的题目会被跳过。
 - 日志不会输出 Cookie 内容，只记录其长度。
 
-# 第二部分补充：LTSec 理论赛模式（X-Token 鉴权）
+# 第二部分补充：LTSec 模式（X-Token 鉴权）
+
+LTSec 复用同一组基础凭据：`LTSEC_TOKEN` 放在 `X-Token` 请求头，比赛用 `LTSEC_MATCH_URL`（浏览器里的比赛页面链接，程序自动提取其中的比赛 UUID）或 `LTSEC_MATCH_HASH`（直接给 UUID，优先级更高）指定，两者给一个即可，`Cookie` 只是可选辅助头。用 `LTSEC_MODE` 选择 `theory`（默认）或 `jeopardy`。
+
+模型选择用 `-Model` / `SAPPER_MODEL`：它是 commander 的模型，也是解题 worker 的默认模型；不传时使用镜像默认值 `glm-5.3[1m]`。
+
+## 理论赛模式（`ltsec`）
 
 从浏览器登录后的请求中复制 `X-Token`，以及 `/api/v1/match/theory/task?hash=...` 的 `hash` 值。认证由 `X-Token` 完成，`Cookie` 只是可选辅助头，不是必需凭据。
 
 ```bash
-LTSEC_TOKEN="..." LTSEC_MATCH_HASH="..." ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ltsec.sh
+LTSEC_TOKEN="..." LTSEC_MATCH_URL="https://jdxab.ltsec.com/#/theory/task-<uuid>.event" ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ltsec.sh
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Token "..." -MatchHash "..." -AuthToken "你的Key"
+powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Token "..." -MatchUrl "https://jdxab.ltsec.com/#/theory/task-<uuid>.event" -AuthToken "你的Key"
 ```
 
 | KEY | 默认 | 说明 |
 |---|---|---|
 | `LTSEC_BASE_URL` | `https://jdxab.ltsec.com` | 平台基址 |
 | `LTSEC_TOKEN` | 必填 | 放在 `X-Token` 请求头，日志只记录长度 |
-| `LTSEC_MATCH_HASH` | 必填 | 比赛 UUID，作为 `hash` 查询参数 |
+| `LTSEC_MATCH_URL` | 二选一 | 比赛页面链接，自动提取其中的 UUID 作为 `hash` |
+| `LTSEC_MATCH_HASH` | 二选一 | 比赛 UUID，作为 `hash` 查询参数；设置后优先于 `LTSEC_MATCH_URL` |
 | `LTSEC_COOKIE` | 空 | 可选的辅助 Cookie 头 |
 | `LTSEC_PATH_TASK` | `/api/v1/match/theory/task` | 拉取理论题试卷 |
 | `LTSEC_PATH_COMMIT` | `/api/v1/match/theory/task/commit` | 保存单题答案 |
@@ -168,9 +176,75 @@ powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Token "..." -Matc
 sapper arena submit-paper --yes
 ```
 
-# 第三部分：容器启动流程（三种模式通用）
+## Jeopardy 夺旗模式（`ltsec-jeopardy`）
 
-1. 校验平台凭据（ctfd 查 `CTF_*`，ltsec 查 `LTSEC_TOKEN` / `LTSEC_MATCH_HASH`，否则查 `BENCHMARK_*`）与模型网关环境变量，缺失立刻退出并在日志里说明原因
+从 `/api/v1/match/jeopardy/task?hash=...` 请求复制 `X-Token`；比赛可以直接给浏览器地址栏里的赛题页链接，不需要自己找 UUID。推荐命令：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Mode jeopardy -Token "你的X-Token" -MatchUrl "https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" -AuthToken "你的Key" -Model "glm-5.3[1m]" -DataDir "D:\sapper-data"
+```
+
+```bash
+LTSEC_MODE=jeopardy LTSEC_TOKEN="..." LTSEC_MATCH_URL="https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" ANTHROPIC_AUTH_TOKEN="你的Key" bash docker/run-ltsec.sh
+```
+
+不需要启动脚本时，直接 `docker run` 同样可以只传比赛链接：
+
+```powershell
+docker run -d --name sapper -v D:\sapper-data:/work/runs -e SAPPER_PLATFORM=ltsec-jeopardy -e LTSEC_BASE_URL=https://jdxab.ltsec.com -e LTSEC_TOKEN="你的X-Token" -e LTSEC_MATCH_URL="https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" -e ANTHROPIC_BASE_URL=http://host.docker.internal:7863 -e ANTHROPIC_AUTH_TOKEN="你的Key" -e SAPPER_MODEL="glm-5.3[1m]" sapper:latest
+```
+
+旧的 `-MatchHash` / `LTSEC_MATCH_HASH`（直接给 UUID）仍然可用。
+
+也可以显式设置 `SAPPER_PLATFORM=ltsec-jeopardy`。Jeopardy 模式的默认端点如下，一般不需要改：
+
+| KEY | 默认 | 说明 |
+|---|---|---|
+| `LTSEC_JEOPARDY_PATH_TASK` | `/api/v1/match/jeopardy/task` | 题目列表 |
+| `LTSEC_JEOPARDY_PATH_DETAIL` | `/api/v1/match/jeopardy/task/detail` | 题目详情，含 `monitor` 场景状态 |
+| `LTSEC_JEOPARDY_PATH_CREATE` | `/api/v1/match/jeopardy/task/screen/create` | 主动启动场景（该平台使用 GET） |
+| `LTSEC_JEOPARDY_PATH_DESTROY` | `/api/v1/match/jeopardy/task/screen/destroy` | 主动销毁场景（该平台使用 GET） |
+| `LTSEC_JEOPARDY_PATH_SUBMIT` | `/api/v1/match/jeopardy/task/submit` | 主动提交 flag（POST JSON：`task_id/hash/flag`） |
+| `LTSEC_JEOPARDY_INSTANCE_WAIT_S` | `30` | 启动场景后等待地址就绪的秒数上限 |
+
+工作方式：列表按分类展开；动态题在 `arena start` 时创建场景并返回 URL / `ip:port`，`arena stop` 和看门狗截止收尾会销毁已登记场景；静态题返回 `static-challenge` 本地分析标记，题目中的下载链接只作为附件来源，不会被当成攻击目标；`sapper flag "flag{...}" -c <题号> --submit` 会立即调用提交接口。
+
+### 百度网盘附件自动下载
+
+镜像内置 **BaiduPCS-Go v4.0.2**（发布包 SHA-256 在 Dockerfile 中固定校验）。`lib/pan_download.py` 从题目 `content` 提取 `pan.baidu.com` / `yun.baidu.com` 分享链接和四位提取码，worker 在启动解题前调用：
+
+```text
+BaiduPCS-Go login -cookies=<BAIDUPCS_COOKIES>   # 仅配置 Cookie 时
+BaiduPCS-Go config set -savedir <题目附件目录>
+BaiduPCS-Go transfer <分享链接> <提取码> --download
+```
+
+**BaiduPCS-Go 会先把分享文件转存到你自己的百度网盘，再下载到本地。** 因此通常需要百度账号 Cookie；它不是匿名直链解析器。Cookie 通过 `BAIDUPCS_COOKIES` 传入，登录命令不会写入 `.download.log`，也不要把真实 Cookie 写进仓库或镜像。
+
+| KEY | 默认 | 说明 |
+|---|---|---|
+| `SAPPER_ATTACHMENT_DOWNLOAD` | `1` | 设为 `0` 时只保存附件引用，不自动下载 |
+| `SAPPER_PAN_DOWNLOADER` | `auto` | 自动寻找 `BaiduPCS-Go`；也可显式指定可执行文件、`you-get` 或 `yt-dlp` |
+| `BAIDUPCS_COOKIES` | 空 | 百度账号完整 Cookie；配置后自动登录，配置默认隔离在各题附件目录 |
+| `BAIDUPCS_CONFIG_HOME` | 空 | 可选的 BaiduPCS-Go 配置目录，适合复用已登录配置 |
+| `SAPPER_PAN_TIMEOUT_S` | `900` | 每个附件引用的下载超时秒数 |
+| `SAPPER_PAN_DOWNLOAD_CMD` | 空 | 自定义命令模板，优先于自动检测；支持 `{url}`、`{password}`、`{dest}`、`{python}`，路径占位符要加引号 |
+| `YOUGET_COOKIES` / `YTDLP_COOKIES` | 空 | 显式选择对应工具时使用的 Cookie 文件 |
+
+`you-get` / `yt-dlp` 仅在显式选择时调用；上游并未提供通用的百度网盘分享提取器，不能视为 BaiduPCS-Go 的可靠替代品。
+
+PowerShell 启动示例（环境变量只传给容器，不写镜像）：
+
+```powershell
+$env:BAIDUPCS_COOKIES = "你的百度Cookie"
+powershell -ExecutionPolicy Bypass -File docker\run-ltsec.ps1 -Mode jeopardy -Token "..." -MatchUrl "https://jdxab.ltsec.com/#/jeopardy/task-<uuid>.event" -AuthToken "..." -DataDir "D:\sapper-data"
+```
+
+附件落在 `/work/runs/<题号>/attachments/`。目录已有可见文件时跳过下载，方便提前人工放入附件；失败时 worker 继续解题但会明确提示附件不可用，错误见 `.attachments.download.err`，完整输出见 `attachments/.download.log`。带有 `.download.failed` 标记的失败目录不会被误判为已完成，下次 spawn 会重试。
+
+# 第三部分：容器启动流程（四种平台模式通用）
+
+1. 校验平台凭据（ctfd 查 `CTF_*`，ltsec / ltsec-jeopardy 查 `LTSEC_TOKEN` / `LTSEC_MATCH_HASH`，否则查 `BENCHMARK_*`）与模型网关环境变量，缺失立刻退出并在日志里说明原因
 2. 平台连通性探测，以及一次模型调用的冒烟测试
 3. 启动 AI 指挥官和看门狗。指挥官按军规循环工作：查看战况看板 → 决定做哪道题 → 为该题启动靶机容器并派出解题 AI → 提交 flag → 关闭靶机容器；时间预算用尽时由看门狗统一收尾
 4. 以非特权用户运行；密钥全部来自环境变量，镜像本身不含任何密钥或解题记录

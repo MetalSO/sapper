@@ -112,12 +112,17 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && du -sh /usr/share/seclists \
     && apt-get clean
 
-# nuclei (Go release) — CVE-template runner referenced by the kb.
-# The zip is downloaded on the host (proxy) and shipped via build context:
-# the build sandbox cannot reach github.
+# nuclei and BaiduPCS-Go (Go releases) — host-downloaded, checksum-verified
+# archives. BaiduPCS-Go handles pan.baidu.com share transfer + extraction-code
+# verification + download without adding a Python package dependency.
 COPY docker/nuclei.zip /tmp/nuclei.zip
-RUN unzip -o /tmp/nuclei.zip -d /usr/local/bin nuclei \
-    && chmod +x /usr/local/bin/nuclei && rm -f /tmp/nuclei.zip
+COPY docker/baidupcs-go.zip /tmp/baidupcs-go.zip
+RUN echo 'b5f51388b510433668ca22fa5a1cb8840fb4d9725c5edc830554645010a62339  /tmp/baidupcs-go.zip' | sha256sum -c - \
+    && unzip -o /tmp/nuclei.zip -d /usr/local/bin nuclei \
+    && unzip -j -o /tmp/baidupcs-go.zip '*/BaiduPCS-Go' -d /usr/local/bin \
+    && chmod +x /usr/local/bin/nuclei /usr/local/bin/BaiduPCS-Go \
+    && BaiduPCS-Go --version \
+    && rm -f /tmp/nuclei.zip /tmp/baidupcs-go.zip
 
 # --- model CLI --------------------------------------------------------------
 # --allow-scripts: kali's npm blocks postinstall by default, but claude-code

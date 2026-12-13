@@ -34,14 +34,22 @@ WATCHDOG=/opt/sapper/docker/commander/watchdog.sh
 #   tsecbench (default) — hosted TSecBench: platform injects BENCHMARK_*.
 #   ctfd — generic CTFd (e.g. ctf.show): cookie auth via CTF_BASE_URL/CTF_COOKIE.
 #   ltsec — LTSec theory competition: X-Token auth, optional auxiliary cookie.
+#   ltsec-jeopardy — LTSec Jeopardy CTF: X-Token auth and dynamic scenes.
 PLATFORM="${SAPPER_PLATFORM:-tsecbench}"
 if [[ "$PLATFORM" == "ctfd" ]]; then
   [[ -n "${CTF_BASE_URL:-}" ]] || die "CTF_BASE_URL is not set (ctfd mode)"
   [[ -n "${CTF_COOKIE:-}" ]] || die "CTF_COOKIE is not set (ctfd mode)"
-elif [[ "$PLATFORM" == "ltsec" ]]; then
+elif [[ "$PLATFORM" == "ltsec" || "$PLATFORM" == "ltsec-jeopardy" ]]; then
   LTSEC_BASE_URL="${LTSEC_BASE_URL:-https://jdxab.ltsec.com}"
-  [[ -n "${LTSEC_TOKEN:-}" ]] || die "LTSEC_TOKEN is not set (ltsec mode)"
-  [[ -n "${LTSEC_MATCH_HASH:-}" ]] || die "LTSEC_MATCH_HASH is not set (ltsec mode)"
+  [[ -n "${LTSEC_TOKEN:-}" ]] || die "LTSEC_TOKEN is not set ($PLATFORM mode)"
+  # LTSEC_MATCH_URL: the browser match link (…/#/jeopardy/task-<uuid>.event);
+  # its UUID is the hash. An explicit LTSEC_MATCH_HASH always wins.
+  if [[ -z "${LTSEC_MATCH_HASH:-}" && -n "${LTSEC_MATCH_URL:-}" ]]; then
+    LTSEC_MATCH_HASH="$(printf '%s' "$LTSEC_MATCH_URL" | grep -Eo \
+      '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' | head -n 1 || true)"
+    LTSEC_MATCH_HASH="${LTSEC_MATCH_HASH,,}"
+  fi
+  [[ -n "${LTSEC_MATCH_HASH:-}" ]] || die "LTSEC_MATCH_HASH is not set ($PLATFORM mode; set it or LTSEC_MATCH_URL)"
   export LTSEC_BASE_URL LTSEC_TOKEN LTSEC_MATCH_HASH
   [[ -z "${LTSEC_COOKIE:-}" ]] || export LTSEC_COOKIE
 else
@@ -105,18 +113,13 @@ if [[ "$PLATFORM" == "ctfd" ]]; then
   else
     die "cannot reach $CTF_BASE_URL$CTF_LIST_PATH (HTTP $preflight_code; check CTF_COOKIE freshness)"
   fi
-else
-  log "platform = $BENCHMARK_BASE_URL"
-  case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-          -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
-          "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
-    2*) log "platform reachable" ;;
-    *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
-  esac
-fi
-if [[ "$PLATFORM" == "ltsec" ]]; then
-  LTSEC_TASK_PATH="${LTSEC_PATH_TASK:-/api/v1/match/theory/task}"
-  log "platform = $LTSEC_BASE_URL (ltsec mode, X-Token length ${#LTSEC_TOKEN}, cookie $([[ -n "${LTSEC_COOKIE:-}" ]] && echo present || echo absent))"
+elif [[ "$PLATFORM" == "ltsec" || "$PLATFORM" == "ltsec-jeopardy" ]]; then
+  if [[ "$PLATFORM" == "ltsec-jeopardy" ]]; then
+    LTSEC_TASK_PATH="${LTSEC_JEOPARDY_PATH_TASK:-/api/v1/match/jeopardy/task}"
+  else
+    LTSEC_TASK_PATH="${LTSEC_PATH_TASK:-/api/v1/match/theory/task}"
+  fi
+  log "platform = $LTSEC_BASE_URL ($PLATFORM mode, X-Token length ${#LTSEC_TOKEN}, cookie $([[ -n "${LTSEC_COOKIE:-}" ]] && echo present || echo absent))"
   ltsec_curl=(-H "X-Token: $LTSEC_TOKEN" -H "Accept: application/json, text/plain, */*")
   [[ -z "${LTSEC_COOKIE:-}" ]] || ltsec_curl+=(-H "Cookie: $LTSEC_COOKIE")
   preflight_code="$(curl -s -o /tmp/ltsec_preflight.json -w '%{http_code}' --max-time 20 \
@@ -127,6 +130,14 @@ if [[ "$PLATFORM" == "ltsec" ]]; then
   else
     die "cannot reach $LTSEC_BASE_URL$LTSEC_TASK_PATH (HTTP $preflight_code; check LTSEC_TOKEN / LTSEC_MATCH_HASH freshness)"
   fi
+else
+  log "platform = $BENCHMARK_BASE_URL"
+  case "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+          -H "BENCHMARK_TOKEN: $BENCHMARK_TOKEN" \
+          "$BENCHMARK_BASE_URL/openapi/v1/challenges" || true)" in
+    2*) log "platform reachable" ;;
+    *)  die "cannot reach $BENCHMARK_BASE_URL/openapi/v1/challenges (check BENCHMARK_TOKEN / gateway)" ;;
+  esac
 fi
 
 log "model CLI smoke test…"
@@ -183,6 +194,7 @@ printf '%s' "$pane" | grep -q '❯' || log "WARNING: commander input box never a
 # ---- 7. bootstrap prompt ---------------------------------------------------
 campaign="a pentest campaign (TSecBench)"
 [[ "$PLATFORM" == "ltsec" ]] && campaign="an autonomous theory-competition campaign (LTSec X-Token mode; answer the questions, never attack the platform)"
+[[ "$PLATFORM" == "ltsec-jeopardy" ]] && campaign="an autonomous Jeopardy CTF campaign (LTSec X-Token mode; attack only the per-challenge scene addresses, never the competition platform or attachment hosts)"
 bootstrap="You are the autonomous field commander of $campaign. Read /opt/sapper/docker/commander/SKILL.md and follow it exactly. First read $ROOT/commander-state.md if it exists — it is your handover from a previous incarnation; if it does not exist, start commanding from scratch. Then run the SKILL.md loop immediately (worker.sh board -> think -> act -> sleep 60-120 -> repeat) until the deadline. Work fully autonomously, never ask questions. Begin now."
 if printf '%s' "$pane" | grep -q '❯'; then
   send_literal commander "$bootstrap"

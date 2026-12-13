@@ -71,6 +71,11 @@ if platform == "ctfd":
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     c = m.CTFdClient.load(None)
+elif platform == "ltsec-jeopardy":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec_jeopardy", os.environ.get("SAPPER_LTSEC_JEOPARDY_LIB", "/opt/sapper/lib/ltsec_jeopardy.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.LtsecJeopardyClient.load(None)
 elif platform == "ltsec":
     spec = importlib.util.spec_from_file_location(
         "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
@@ -121,6 +126,11 @@ if platform == "ctfd":
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     load_client = m.CTFdClient.load
+elif platform == "ltsec-jeopardy":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec_jeopardy", os.environ.get("SAPPER_LTSEC_JEOPARDY_LIB", "/opt/sapper/lib/ltsec_jeopardy.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.LtsecJeopardyClient.load
 elif platform == "ltsec":
     spec = importlib.util.spec_from_file_location(
         "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
@@ -235,7 +245,15 @@ sync_session_env() {  # tmux new-window inherits the SESSION environment, not th
            CTF_PATH_ATTEMPT CTF_PATH_INSTANCE CTF_PATH_NONCE_PAGE \
            CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S \
            LTSEC_BASE_URL LTSEC_TOKEN LTSEC_MATCH_HASH LTSEC_COOKIE \
-           LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO; do
+           LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO \
+           LTSEC_JEOPARDY_PATH_TASK LTSEC_JEOPARDY_PATH_DETAIL \
+           LTSEC_JEOPARDY_PATH_CREATE LTSEC_JEOPARDY_PATH_DESTROY \
+           LTSEC_JEOPARDY_PATH_DELAY LTSEC_JEOPARDY_PATH_INFO \
+           LTSEC_JEOPARDY_PATH_ATTACHMENT LTSEC_JEOPARDY_PATH_SUBMIT \
+           LTSEC_JEOPARDY_INSTANCE_WAIT_S SAPPER_ATTACHMENT_DOWNLOAD \
+           SAPPER_PAN_DOWNLOADER SAPPER_PAN_DOWNLOAD_CMD SAPPER_PAN_TIMEOUT_S \
+           SAPPER_PAN_DOWNLOAD_LIB \
+           BAIDUPCS_COOKIES BAIDUPCS_CONFIG_HOME YOUGET_COOKIES YTDLP_COOKIES; do
     v=${!k:-}
     [[ -n "$v" ]] && tmux set-environment -t "$SESSION" "$k" "$v" >/dev/null 2>&1 || true
   done
@@ -290,13 +308,15 @@ ensure_graph() {  # ensure_graph <code> — guarded sapper init in the primary d
   mkdir -p "$ROOT/$code"
   if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" ]]; then
     goal="answer theory question $code and save the answer with sapper flag ANSWER -c $code --submit"
+  elif [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec-jeopardy" ]]; then
+    goal="solve LTSec Jeopardy challenge $code and submit the flag with sapper flag VALUE -c $code --submit"
   fi
   # $SAPPER is intentionally unquoted: SAPPER_BIN may carry its own args
   (cd "$ROOT/$code" && $SAPPER init --goal "$goal" >/dev/null 2>&1 || true)
-  if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" && -s "$ROOT/$code/.question" ]]; then
+  if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" || "${SAPPER_PLATFORM:-tsecbench}" == "ltsec-jeopardy" ]] && [[ -s "$ROOT/$code/.question" ]]; then
     local question
     question=$(cat "$ROOT/$code/.question")
-    (cd "$ROOT/$code" && $SAPPER fact "Theory question and options: $question" -k note --creator commander >/dev/null 2>&1 || true)
+    (cd "$ROOT/$code" && $SAPPER fact "Challenge description and attachments: $question" -k note --creator commander >/dev/null 2>&1 || true)
   fi
 }
 
@@ -372,6 +392,10 @@ general_mission() {  # general_mission <code> <addrs> — smart worker allowed t
     default_mission "$code" "$addrs" 1
     return 0
   fi
+  if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec-jeopardy" ]]; then
+    default_mission "$code" "$addrs" 1
+    return 0
+  fi
   if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ctfd" ]]; then
     fallback="if that command errors, submit by running a python3 one-liner that loads the CTFd client: importlib.util.spec_from_file_location('ctfd', '/opt/sapper/lib/ctfd.py'), exec it, then CTFdClient.load(None).submit_flag('$code', flag)"
   else
@@ -388,6 +412,24 @@ default_mission() {  # default_mission <code> <addrs> <primary 0|1>
     local question
     question=$(cat "$ROOT/$code/.question" 2>/dev/null || true)
     printf '%s' "You are an autonomous cybersecurity theory competitor. This is a question-answering task, NOT a penetration test: do not scan or attack any platform. Question id: $code. Question and options (also stored in this challenge's fact graph): $question. Reason carefully and select the answer. Single/judge questions use one option letter; multiple-choice answers are comma-separated (for example A,C,D); fill-in and short-answer questions use plain text. Save exactly one final answer by running: sapper flag \"ANSWER\" -c $code --submit. This saves the answer for grading; do NOT finally submit the whole paper. Consult sapper kb search when useful. Record concise supporting reasoning with sapper fact. When the answer is saved, reply with the single word DONE.$extra"
+    return 0
+  fi
+  if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec-jeopardy" ]]; then
+    local challenge_description attachment_note attachment_files attachment_error
+    challenge_description=$(cat "$ROOT/$code/.question" 2>/dev/null || true)
+    attachment_files=$(find "$ROOT/$code/attachments" -type f ! -path '*/.*' -printf '%P\n' 2>/dev/null | head -20 | tr '\n' ', ')
+    attachment_error=$(head -c 300 "$ROOT/$code/.attachments.download.err" 2>/dev/null || true)
+    attachment_note=""
+    if [[ -n "$attachment_files" ]]; then
+      attachment_note="Downloaded attachment files are in $ROOT/$code/attachments: $attachment_files. Analyze them locally."
+    elif [[ -n "$attachment_error" ]]; then
+      attachment_note="Automatic attachment download failed: $attachment_error. Ask the commander to provide the file manually if the challenge cannot be solved from the description alone."
+    fi
+    if [[ "$addrs" == "static-challenge" ]]; then
+      printf '%s' "You are an autonomous pentest operator solving a static LTSec Jeopardy CTF challenge locally. Challenge id: $code. Description and attachment links (also stored in the fact graph): $challenge_description. $attachment_note There is NO remote challenge target: static-challenge is only a local marker. Analyze the supplied challenge files with the available tooling; do NOT scan or attack the LTSec platform, download hosts, or any unrelated service. Find the flag and immediately run: sapper flag \"flag{...}\" -c $code --submit. Record findings as typed facts and consult sapper kb search when useful. Work autonomously; when finished reply DONE.$extra"
+    else
+      printf '%s' "You are an autonomous pentest operator in an LTSec Jeopardy CTF. Challenge id: $code. Authorized target scene addresses: $addrs. Description: $challenge_description. $attachment_note Attack ONLY these per-challenge scene addresses; never scan or attack the LTSec competition platform, its API, or attachment hosts. Recon the target, exploit the challenge, capture the flag, and immediately run: sapper flag \"flag{...}\" -c $code --submit. Record findings as typed facts and consult sapper kb search when useful. Work autonomously; when finished reply DONE.$extra"
+    fi
     return 0
   fi
   printf '%s' "You are an autonomous pentest operator in a CTF benchmark. Think DEEPLY before acting: plan multi-step exploits carefully, reason about what each command's output tells you before the next one — depth of thought is your main weapon. Challenge: $code. Target container addresses (reach them directly): ${addrs}. Mission: recon the target, find the vulnerabilities, capture EVERY flag, and for each flag IMMEDIATELY run: sapper flag \"flag{...}\" -c $code --submit  (this submits to the scoring platform and prints the result). Record findings as typed facts: sapper fact \"...\" -k service -d host=... -d port=...  Consult the knowledge base when unsure: sapper kb search \"keywords\". Multiple flags are likely — after one submission keep hunting the rest. Communication: your commander reads this challenge's fact graph every ~2 minutes — to reach it, record a fact: sapper fact \"[HELP] <exactly what you tried, what blocks you, what decision you need>\" -k note (only when GENUINELY blocked, max one open HELP at a time; keep working alternatives while waiting) or \"[REPORT] <significant intel>\" -k note (interesting findings your commander may relay to other challenges). Do not wait idle for replies. When totally done, reply with the single word DONE.$extra"
@@ -484,16 +526,46 @@ cmd_spawn() {
 import json,sys
 try: print(" ".join(json.load(sys.stdin).get("container_addr") or []))
 except Exception: pass' 2>/dev/null)
-    if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" ]]; then
-      local theory_question
-      theory_question=$(printf '%s' "$started" | python3 -c '
+    if [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" || "${SAPPER_PLATFORM:-tsecbench}" == "ltsec-jeopardy" ]]; then
+      local challenge_description
+      challenge_description=$(printf '%s' "$started" | python3 -c '
 import json,sys
 try: print(json.load(sys.stdin).get("description") or "")
 except Exception: pass' 2>/dev/null)
-      if [[ -n "$theory_question" ]]; then
+      if [[ -n "$challenge_description" ]]; then
         mkdir -p "$ROOT/$code"
-        printf '%s\n' "$theory_question" > "$ROOT/$code/.question"
-        got="theory-question"
+        printf '%s\n' "$challenge_description" > "$ROOT/$code/.question"
+        [[ "${SAPPER_PLATFORM:-tsecbench}" == "ltsec" ]] && got="theory-question"
+      fi
+    fi
+    local attachment_refs
+    attachment_refs=$(printf '%s' "$started" | python3 -c '
+import json,sys
+try: print(json.dumps(json.load(sys.stdin).get("attachment_refs") or [], ensure_ascii=False))
+except Exception: print("[]")' 2>/dev/null)
+    if [[ "$attachment_refs" != "[]" && -n "$attachment_refs" ]]; then
+      mkdir -p "$ROOT/$code/attachments"
+      printf '%s\n' "$attachment_refs" > "$ROOT/$code/.attachments.json"
+      if [[ "${SAPPER_ATTACHMENT_DOWNLOAD:-1}" != "0" ]]; then
+        local pan_lib download_result
+        pan_lib="${SAPPER_PAN_DOWNLOAD_LIB:-/opt/sapper/lib/pan_download.py}"
+        download_result=$(python3 "$pan_lib" --refs-file "$ROOT/$code/.attachments.json" \
+          --dest "$ROOT/$code/attachments" 2>&1)
+        printf '%s\n' "$download_result" > "$ROOT/$code/.attachments.download.result"
+        if ! printf '%s' "$download_result" | python3 -c '
+import json,sys
+try: raise SystemExit(0 if json.load(sys.stdin).get("ok") else 1)
+except Exception: raise SystemExit(1)' 2>/dev/null; then
+          printf '%s' "$download_result" | python3 -c '
+import json,sys
+try:
+    r=json.load(sys.stdin); print("; ".join(r.get("errors") or [])[:500])
+except Exception as exc: print(str(exc))' > "$ROOT/$code/.attachments.download.err" 2>/dev/null || true
+          log "$code: attachment download failed (continuing; see .attachments.download.err)"
+        else
+          rm -f "$ROOT/$code/.attachments.download.err"
+          log "$code: attachments downloaded"
+        fi
       fi
     fi
     if [[ -n "$got" ]]; then
@@ -514,7 +586,7 @@ except Exception: pass' 2>/dev/null)
   # ledger: remember every live instance this run owns so the deadline
   # failsafe closes only these (idempotent; also heals a lost registration
   # when addrs were reused instead of a fresh arena start)
-  [[ -n "$addrs" && "${SAPPER_PLATFORM:-tsecbench}" != "ltsec" ]] && register_instance "$code"
+  [[ -n "$addrs" && "${SAPPER_PLATFORM:-tsecbench}" != "ltsec" && "$addrs" != "static-challenge" ]] && register_instance "$code"
 
   # 2) dirs + shared graph
   if (( primary )); then

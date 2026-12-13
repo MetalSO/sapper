@@ -113,7 +113,8 @@ class MockCTFd(http.server.BaseHTTPRequestHandler):
         return self._send({"success": False, "message": "not found"}, status=404)
 
     def do_DELETE(self):
-        self.server.requests.append(("DELETE", self.path, None))
+        body = self._read_body()  # consume the required JSON body before replying
+        self.server.requests.append(("DELETE", self.path, body))
         if self.path.startswith("/api/v1/plugins/ctfd-whale/container"):
             self.server.instance_state = {}
             return self._send({"success": True, "data": {}})

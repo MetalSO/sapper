@@ -168,8 +168,47 @@ class TestWatchdogStaticContracts(unittest.TestCase):
         self.assertIn('H "X-Token: $LTSEC_TOKEN"', entrypoint)
         self.assertIn("LTSEC_MATCH_HASH is not set", entrypoint)
         self.assertIn("X-Token length", entrypoint)
+        self.assertIn("LTSEC_MATCH_URL", entrypoint)
+        # the hash must be derived once, in the entrypoint, before preflight
+        self.assertLess(entrypoint.index("LTSEC_MATCH_URL"), entrypoint.index("platform reachable"))
         self.assertNotIn("submit-paper", WORKER.read_text(encoding="utf-8"))
         self.assertNotIn("submit-paper", WATCHDOG.read_text(encoding="utf-8"))
+    def test_ltsec_jeopardy_is_wired_into_all_runtime_paths(self):
+        for path in (WORKER, WATCHDOG):
+            src = path.read_text(encoding="utf-8")
+            self.assertEqual(src.count('platform == "ltsec-jeopardy"'), 2, path)
+            self.assertEqual(src.count("m.LtsecJeopardyClient.load"), 2, path)
+            self.assertIn("SAPPER_LTSEC_JEOPARDY_LIB", src)
+            self.assertIn("LTSEC_JEOPARDY_PATH_CREATE", src)
+            self.assertIn("LTSEC_JEOPARDY_PATH_DESTROY", src)
+            self.assertIn("LTSEC_JEOPARDY_PATH_SUBMIT", src)
+        worker = WORKER.read_text(encoding="utf-8")
+        entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn('== "ltsec-jeopardy"', entrypoint)
+        self.assertIn("/api/v1/match/jeopardy/task", entrypoint)
+        self.assertIn("LTSec Jeopardy CTF", worker)
+        self.assertIn("static-challenge", worker)
+        self.assertIn('"$addrs" != "static-challenge"', worker)
+        self.assertIn("pan_download.py", worker)
+        self.assertIn(".attachments.download.err", worker)
+        self.assertIn("SAPPER_PAN_DOWNLOAD_LIB", worker)
+        self.assertIn("BAIDUPCS_COOKIES", worker)
+
+    def test_baidupcs_release_is_shipped_in_base_image(self):
+        dockerfile = (REPO / "docker" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY docker/baidupcs-go.zip", dockerfile)
+        self.assertIn("/usr/local/bin/BaiduPCS-Go", dockerfile)
+        self.assertTrue((REPO / "docker" / "baidupcs-go.zip").is_file())
+
+    def test_run_ltsec_scripts_support_jeopardy_mode(self):
+        bash = (REPO / "docker" / "run-ltsec.sh").read_text(encoding="utf-8")
+        ps1 = (REPO / "docker" / "run-ltsec.ps1").read_text(encoding="utf-8")
+        self.assertIn('LTSEC_MODE="${LTSEC_MODE:-theory}"', bash)
+        self.assertIn('PLATFORM=ltsec-jeopardy', bash)
+        self.assertIn("LTSEC_JEOPARDY_INSTANCE_WAIT_S", bash)
+        self.assertIn('[ValidateSet("theory", "jeopardy")]', ps1)
+        self.assertIn('"ltsec-jeopardy"', ps1)
+        self.assertIn("LTSEC_JEOPARDY_PATH_DESTROY", ps1)
 
 
 if __name__ == "__main__":

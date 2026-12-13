@@ -65,7 +65,7 @@ $LAYERS = @(
         Tag   = "sapper-agent:latest"
         Needs = @()
         Files = @("docker/Dockerfile", "docker/apt-net.sh", "docker/fetch-resume.py",
-                  "docker/nuclei.zip",
+                  "docker/nuclei.zip", "docker/baidupcs-go.zip",
                   "docker/entrypoint.sh", "lib/sapper.py", "templates", "kb",
                   "README.md", "LICENSE", "SKILL.md")
         Hint  = "Kali + pentest toolchain + sapper (the slow layer: ~1.4 GB of debs)"

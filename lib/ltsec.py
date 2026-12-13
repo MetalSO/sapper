@@ -10,7 +10,10 @@ close_challenge is deliberately a no-op (it must NOT submit the whole paper).
 Environment:
     LTSEC_BASE_URL       default https://jdxab.ltsec.com
     LTSEC_TOKEN          JWT sent verbatim in the X-Token header (required)
-    LTSEC_MATCH_HASH     match UUID sent as the hash query parameter (required)
+    LTSEC_MATCH_HASH     match UUID sent as the hash query parameter (required
+                         unless LTSEC_MATCH_URL is set)
+    LTSEC_MATCH_URL      optional: the browser match link; its UUID is used as
+                         the hash when LTSEC_MATCH_HASH is absent
     LTSEC_COOKIE         optional auxiliary Cookie header (not required auth)
     LTSEC_PATH_TASK      default /api/v1/match/theory/task
     LTSEC_PATH_COMMIT    default /api/v1/match/theory/task/commit
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -32,6 +36,28 @@ from pathlib import Path
 
 DEFAULT_TIMEOUT = 30
 DEFAULT_BASE_URL = "https://jdxab.ltsec.com"
+_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+
+
+def match_hash_from(value: str) -> str:
+    """Return the match hash from a bare UUID or from a browser match link.
+
+    Any UUID found in the string is accepted; a string without one is returned
+    trimmed so the server (or the caller's validation) can reject it.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    found = _UUID_RE.search(text)
+    return found.group(0).lower() if found else text
+
+
+def match_hash_from_env() -> str:
+    """Resolve the match hash: LTSEC_MATCH_HASH wins, else LTSEC_MATCH_URL."""
+    return (os.environ.get("LTSEC_MATCH_HASH") or ""
+            ).strip() or match_hash_from(os.environ.get("LTSEC_MATCH_URL") or "")
+
 DEFAULT_PATHS = {
     "task": "/api/v1/match/theory/task",
     "commit": "/api/v1/match/theory/task/commit",
@@ -69,7 +95,8 @@ class LtsecClient:
         if not token or not token.strip():
             raise ArenaError("LTSec token is empty (set LTSEC_TOKEN)")
         if not match_hash or not match_hash.strip():
-            raise ArenaError("LTSec match hash is empty (set LTSEC_MATCH_HASH)")
+            raise ArenaError(
+                "LTSec match hash is empty (set LTSEC_MATCH_HASH or LTSEC_MATCH_URL)")
         self.base_url = base_url.rstrip("/")
         self.token = token.strip()
         self.match_hash = match_hash.strip()
@@ -86,7 +113,7 @@ class LtsecClient:
     def load(cls, store_root: Path | None = None) -> "LtsecClient":
         base_url = os.environ.get("LTSEC_BASE_URL") or DEFAULT_BASE_URL
         token = os.environ.get("LTSEC_TOKEN") or ""
-        match_hash = os.environ.get("LTSEC_MATCH_HASH") or ""
+        match_hash = match_hash_from_env()
         cookie = os.environ.get("LTSEC_COOKIE") or ""
         timeout = DEFAULT_TIMEOUT
         paths = {

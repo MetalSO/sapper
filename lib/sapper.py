@@ -1782,6 +1782,10 @@ def _load_ltsec_module():
     return _load_lib_module("ltsec")
 
 
+def _load_ltsec_jeopardy_module():
+    return _load_lib_module("ltsec_jeopardy")
+
+
 def _platform_for(store_root: Path) -> str:
     """Platform selection: env SAPPER_PLATFORM > .sapper/arena.json
     "platform" field > "tsecbench" (backward compatible default)."""
@@ -1813,6 +1817,12 @@ def _arena_client(store: Store):
         try:
             return ltsec.LtsecClient.load(store.root)
         except ltsec.ArenaError as exc:
+            raise FGError(str(exc)) from exc
+    if platform == "ltsec-jeopardy":
+        jeopardy = _load_ltsec_jeopardy_module()
+        try:
+            return jeopardy.LtsecJeopardyClient.load(store.root)
+        except jeopardy.ArenaError as exc:
             raise FGError(str(exc)) from exc
     arena = _load_arena_module()
     try:
@@ -1946,7 +1956,7 @@ def cmd_arena(args) -> int:
         if path.exists():
             raise FGError(f"arena config already exists: {path}")
         written = arena.ArenaClient.write_template(store.root)
-        print(f"wrote {written} — set \"platform\" (tsecbench|ctfd|ltsec) and fill in "
+        print(f"wrote {written} — set \"platform\" (tsecbench|ctfd|ltsec|ltsec-jeopardy) and fill in "
               f"the matching credentials (env vars take precedence)")
         return 0
     store.require()

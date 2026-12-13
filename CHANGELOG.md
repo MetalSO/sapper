@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — 2026-12-13
+
+### LTSec Jeopardy CTF mode (X-Token auth)
+
+- New `lib/ltsec_jeopardy.py` and `SAPPER_PLATFORM=ltsec-jeopardy`: category
+  task list, detail lookup, dynamic scene create/reuse/destroy, explicit flag
+  submission, static local-analysis marker, hints, and configurable endpoint
+  overrides. Uses `LTSEC_TOKEN` / `LTSEC_MATCH_HASH` and optional
+  `LTSEC_COOKIE`; no third-party packages.
+- `worker.sh` now records Jeopardy descriptions, gives static challenges a
+  local-analysis mission instead of treating attachment links as targets, and
+  only registers live dynamic scenes for cleanup; `watchdog.sh` and
+  `entrypoint.sh` load the new client and preflight the Jeopardy task endpoint.
+  The theory `ltsec` mode is unchanged, and its credential preflight no longer
+  falls through to the TSecBench check.
+- `docker/run-ltsec.sh` / `.ps1` accept `LTSEC_MODE=jeopardy` / `-Mode
+  jeopardy` while keeping `theory` as the default. Added 11 mocked Jeopardy
+  client tests and runtime wiring contract tests.
+- Static-challenge Baidu Netdisk links and extraction codes are now parsed into
+  structured attachment references. `lib/pan_download.py` invokes the bundled,
+  checksum-pinned BaiduPCS-Go v4.0.2 binary to transfer and download files into
+  each challenge's `attachments/` directory; existing manual files skip the
+  downloader, failures remain diagnosable/retryable, and cookie-bearing login
+  commands are not logged. Custom command templates and explicitly selected
+  you-get/yt-dlp executables remain available without new Python dependencies.
+- LTSec launchers accept the competition page link: `-MatchUrl` /
+  `LTSEC_MATCH_URL` (the UUID in the link becomes the match `hash`). Bare
+  `-MatchHash` / `LTSEC_MATCH_HASH` still work and take precedence. The model is
+  selected with `-Model` / `SAPPER_MODEL` (commander and default worker model);
+  the launcher prints the effective model and match hash after starting.
+
 ## Unreleased — 2026-12-12
 
 ### Build pipeline: mirror probe + resumable apt (layer-1 build failure)

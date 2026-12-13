@@ -93,7 +93,7 @@ fi
 for name in "${SELECTED[@]}"; do
   case "$name" in
     base) require_files base docker/Dockerfile docker/apt-net.sh docker/fetch-resume.py \
-            docker/nuclei.zip docker/entrypoint.sh \
+            docker/nuclei.zip docker/baidupcs-go.zip docker/entrypoint.sh \
             lib/sapper.py templates kb README.md LICENSE SKILL.md ;;
     tmux) require_files tmux docker/Dockerfile.tmux docker/apt-net.sh \
             docker/tmux-drive.sh docker/entrypoint-tmux.sh ;;

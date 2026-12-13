@@ -72,6 +72,11 @@ if platform == "ctfd":
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     c = m.CTFdClient.load(None)
+elif platform == "ltsec-jeopardy":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec_jeopardy", os.environ.get("SAPPER_LTSEC_JEOPARDY_LIB", "/opt/sapper/lib/ltsec_jeopardy.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    c = m.LtsecJeopardyClient.load(None)
 elif platform == "ltsec":
     spec = importlib.util.spec_from_file_location(
         "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
@@ -235,6 +240,11 @@ if platform == "ctfd":
         "ctfd", os.environ.get("SAPPER_CTFD_LIB", "/opt/sapper/lib/ctfd.py"))
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     load_client = m.CTFdClient.load
+elif platform == "ltsec-jeopardy":
+    spec = importlib.util.spec_from_file_location(
+        "ltsec_jeopardy", os.environ.get("SAPPER_LTSEC_JEOPARDY_LIB", "/opt/sapper/lib/ltsec_jeopardy.py"))
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    load_client = m.LtsecJeopardyClient.load
 elif platform == "ltsec":
     spec = importlib.util.spec_from_file_location(
         "ltsec", os.environ.get("SAPPER_LTSEC_LIB", "/opt/sapper/lib/ltsec.py"))
@@ -354,7 +364,15 @@ sync_session_env() {  # tmux panes inherit the SESSION environment, NOT this
            CTF_PATH_ATTEMPT CTF_PATH_INSTANCE CTF_PATH_NONCE_PAGE \
            CTF_DYNAMIC_TYPES CTF_INSTANCE_WAIT_S \
            LTSEC_BASE_URL LTSEC_TOKEN LTSEC_MATCH_HASH LTSEC_COOKIE \
-           LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO; do
+           LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO \
+           LTSEC_JEOPARDY_PATH_TASK LTSEC_JEOPARDY_PATH_DETAIL \
+           LTSEC_JEOPARDY_PATH_CREATE LTSEC_JEOPARDY_PATH_DESTROY \
+           LTSEC_JEOPARDY_PATH_DELAY LTSEC_JEOPARDY_PATH_INFO \
+           LTSEC_JEOPARDY_PATH_ATTACHMENT LTSEC_JEOPARDY_PATH_SUBMIT \
+           LTSEC_JEOPARDY_INSTANCE_WAIT_S SAPPER_ATTACHMENT_DOWNLOAD \
+           SAPPER_PAN_DOWNLOADER SAPPER_PAN_DOWNLOAD_CMD SAPPER_PAN_TIMEOUT_S \
+           SAPPER_PAN_DOWNLOAD_LIB \
+           BAIDUPCS_COOKIES BAIDUPCS_CONFIG_HOME YOUGET_COOKIES YTDLP_COOKIES; do
     v=${!k:-}
     [[ -n "$v" ]] && tmux set-environment -t "$SESSION" "$k" "$v" >/dev/null 2>&1 || true
   done
