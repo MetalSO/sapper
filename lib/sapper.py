@@ -14,7 +14,7 @@ autonomy loop, and a multi-challenge sweep runner.
 
 State is encoded in graph structure, not in a state machine. Storage is one
 JSON file per node (git-diffable) under a project-local `.sapper/` directory,
-guarded by fcntl.flock so multiple agents can touch it concurrently.
+guarded by a platform-specific file lock so multiple agents can touch it concurrently.
 
 Pure stdlib. See `sapper --help` and SKILL.md.
 """
@@ -30,14 +30,24 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
-if os.name == "nt":
-    import msvcrt
-else:
-    import fcntl
+
+def _load_sibling(name: str):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        f"_sapper_{name}", Path(__file__).resolve().parent / f"{name}.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_storage = _load_sibling("storage_io")
+read_json = _storage.read_json
+atomic_write_json = _storage.atomic_write_json
 
 __version__ = "1.0.0"
 
@@ -121,7 +131,7 @@ class FGError(Exception):
 # store
 # --------------------------------------------------------------------------- #
 class Store:
-    """Filesystem-backed fact graph. One file per node, fcntl-locked."""
+    """Filesystem-backed fact graph. One file per node, file-locked."""
 
     def __init__(self, root: Path):
         self.root = root
@@ -197,17 +207,8 @@ class Store:
                 raise
 
     # -- locking --
-    @contextmanager
     def locked(self):
-        self.lock_file.parent.mkdir(parents=True, exist_ok=True)
-        with self.lock_file.open("a+b") as fh:
-            if os.name == "nt":
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-            else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            # Closing the descriptor releases the lock, including on error.
-            yield
+        return _storage.file_lock(self.lock_file)
 
     # -- project --
     def load_project(self, *, audit: bool = False) -> dict:
@@ -625,11 +626,6 @@ class Store:
 # --------------------------------------------------------------------------- #
 # low-level io
 # --------------------------------------------------------------------------- #
-def read_json(path: Path) -> dict:
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
-
-
 _VALID_NODE_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,16}$")
 
 
@@ -807,27 +803,6 @@ def _read_node_files(directory: Path, kind: str) -> list[dict]:
         seen.add(nid)
         out.append(data)
     return out
-
-
-def atomic_write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # A PID-only temporary name collides when two threads in one process write
-    # the same node.  Create the temporary file in the destination directory so
-    # `os.replace` stays atomic on the same filesystem, and clean it up if
-    # serialization or replacement fails.
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=False)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -1636,6 +1611,28 @@ def cmd_graph(args) -> int:
     return 0
 
 
+def cmd_snapshot(args) -> int:
+    import sqlite3
+    snapshots = _load_sibling("workflow_snapshot")
+    store = Store(Path(args.store))
+    path = Path(args.snapshot)
+    try:
+        if bool(args.out) != (args.action == "upgrade"):
+            raise FGError("--out is required for snapshot upgrade and only valid there")
+        if args.action == "backup":
+            count = snapshots.backup(store, path, validate_graph)
+            print(f"saved {count} graph files to {path} (excludes orgmem.db, logs and attachments)")
+        elif args.action == "upgrade":
+            count = snapshots.upgrade(path, Path(args.out), Store, validate_graph)
+            print(f"verified {count} graph files and created SQLite v{snapshots.VERSION} snapshot at {args.out}")
+        else:
+            count = snapshots.restore(path, store, validate_graph)
+            print(f"restored {count} graph files to {store.root}")
+    except (ValueError, sqlite3.Error) as exc:
+        raise FGError(str(exc)) from exc
+    return 0
+
+
 def cmd_validate(args) -> int:
     store = Store(Path(args.store))
     store.require()
@@ -1759,13 +1756,7 @@ def _load_lib_module(name: str):
     raising sites resolve the name through module globals; inheriting the
     original class keeps its custom __init__ (code/status/detail) intact.
     """
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        f"_sapper_{name}", Path(__file__).resolve().parent / f"{name}.py"
-    )
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _load_sibling(name)
     module.ArenaError = type("ArenaError", (FGError, module.ArenaError), {})
     return module
 
@@ -3749,7 +3740,6 @@ def cmd_setup(args) -> int:
         "  sapper status          # see current state\n"
         "  sapper dispatch reason # propose next work\n"
         "  sapper peers --discover # optional: list tmux panes, then ask user who to authorize\n"
-        "  sapper auto --skip-permissions  # drive to completion\n"
         "To undo:  sapper teardown   (removes sapper hooks + its AGENTS.md; keeps .sapper/)"
     )
     return 0
@@ -3786,15 +3776,14 @@ def cmd_teardown(args) -> int:
         print(f"kept existing {ap}")
 
     if args.purge:
-        import shutil
         if store_root.exists():
             _assert_safe_store_root(store_root, "purge")
-            shutil.rmtree(store_root)
-            print(f"purged graph data {store_root}")
+            backup = _archive_store(store_root)
+            print(f"archived entire store at {backup} (sensitive data retained)")
     else:
         sr = Path(args.store)
         if sr.exists():
-            print(f"(kept graph data at {sr}; pass --purge to delete it too)")
+            print(f"(kept graph data at {sr}; pass --purge to archive it)")
     return 0
 
 
@@ -4592,6 +4581,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.set_defaults(func=cmd_validate)
 
+    sp = sub.add_parser("snapshot", help="offline graph-only SQLite backup or restore to a new --store")
+    sp.add_argument("action", choices=("backup", "restore", "upgrade"))
+    sp.add_argument("snapshot", help="private SQLite snapshot file")
+    sp.add_argument("--out", help="new .sapper.sqlite file for offline snapshot upgrade")
+    sp.set_defaults(func=cmd_snapshot)
+
     sp = sub.add_parser("frontier", help="open intents ready to work")
     sp.set_defaults(func=cmd_frontier)
 
@@ -4820,7 +4815,7 @@ def build_parser() -> argparse.ArgumentParser:
         "teardown",
         help="remove hooks + AGENTS.md from THIS project (keeps .sapper/ unless --purge)",
     )
-    sp.add_argument("--purge", action="store_true", help="also delete the .sapper/ graph data")
+    sp.add_argument("--purge", action="store_true", help="archive the entire store beside its original location (no deletion)")
     sp.set_defaults(func=cmd_teardown)
 
     sp = sub.add_parser(

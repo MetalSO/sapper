@@ -12,8 +12,8 @@
 # -Minutes      total time budget in minutes (default 470)
 # -MaxWorkers   max concurrent AI worker panes (default 8)
 param(
-    [Parameter(Mandatory = $true)][string]$CtfCookie,
-    [Parameter(Mandatory = $true)][string]$AuthToken,
+    [string]$CtfCookie = $env:CTF_COOKIE,
+    [string]$AuthToken = $env:ANTHROPIC_AUTH_TOKEN,
     [string]$BaseUrl = "https://ctf.show",
     [string]$Gateway = "http://host.docker.internal:7863",
     [string]$Model = "",
@@ -49,26 +49,28 @@ if ((Get-DockerExitCode @("image", "inspect", $Image)) -ne 0) {
     exit 1
 }
 
-$null = Get-DockerExitCode @("rm", "-f", $Name)
+. "$PSScriptRoot/docker-private-env.ps1"
 
+$privateEnv = @{ ANTHROPIC_AUTH_TOKEN = $AuthToken; CTF_COOKIE = $CtfCookie }
+if ($privateEnv.Values -contains $null -or $privateEnv.Values -contains "") { throw "Missing required credential" }
 $runArgs = @("run", "-d", "--name", $Name)
 if ($DataDir -ne "") {
-    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    $DataDir = Assert-WritableDataDirectory -Directory $DataDir
     $runArgs += @("-v", "$($DataDir):/work/runs")
 }
 $runArgs += @(
     "-e", "SAPPER_PLATFORM=ctfd",
     "-e", "CTF_BASE_URL=$BaseUrl",
-    "-e", "CTF_COOKIE=$CtfCookie",
+    "-e", "CTF_COOKIE",
     "-e", "ANTHROPIC_BASE_URL=$Gateway",
-    "-e", "ANTHROPIC_AUTH_TOKEN=$AuthToken",
+    "-e", "ANTHROPIC_AUTH_TOKEN",
     "-e", "SAPPER_TOTAL_MINUTES=$Minutes",
     "-e", "SAPPER_MAX_WORKERS=$MaxWorkers"
 )
 if ($Model -ne "") { $runArgs += @("-e", "SAPPER_MODEL=$Model") }
 $runArgs += $Image
 
-docker @runArgs
+Invoke-PrivateDockerRun -DockerArgs $runArgs -PrivateEnv $privateEnv
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> started container '$Name'"

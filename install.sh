@@ -107,5 +107,5 @@ and you can drive it with `sapper dispatch reason` / `sapper auto`.
 
 To opt a project OUT:
   cd <project> && sapper teardown           # removes hooks + AGENTS.md (keeps .sapper/)
-  cd <project> && sapper teardown --purge   # also deletes the graph data
+  cd <project> && sapper teardown --purge   # archives the graph directory
 NOTE

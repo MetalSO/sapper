@@ -61,24 +61,25 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   exit 1
 fi
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+# Docker reserves the name atomically. Never remove an existing container.
 export MSYS_NO_PATHCONV=1
 args=(run -d --name "$NAME")
 if [[ -n "${DATA_DIR:-}" ]]; then
-  mkdir -p "$DATA_DIR"
+  mkdir -p -- "$DATA_DIR"
+  [[ -d "$DATA_DIR" && -w "$DATA_DIR" ]] || { echo "Data directory is not writable" >&2; exit 1; }
   args+=(-v "${DATA_DIR}:/work/runs")
 fi
 args+=(
   -e "SAPPER_PLATFORM=$PLATFORM"
   -e "LTSEC_BASE_URL=$LTSEC_BASE_URL"
-  -e "LTSEC_TOKEN=$LTSEC_TOKEN"
+  -e LTSEC_TOKEN
   -e "LTSEC_MATCH_HASH=$LTSEC_MATCH_HASH"
   -e "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
-  -e "ANTHROPIC_AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN"
+  -e ANTHROPIC_AUTH_TOKEN
   -e "SAPPER_TOTAL_MINUTES=$SAPPER_TOTAL_MINUTES"
   -e "SAPPER_MAX_WORKERS=$SAPPER_MAX_WORKERS"
 )
-[[ -n "${LTSEC_COOKIE:-}" ]] && args+=(-e "LTSEC_COOKIE=$LTSEC_COOKIE")
+[[ -n "${LTSEC_COOKIE:-}" ]] && args+=(-e LTSEC_COOKIE)
 [[ -n "${SAPPER_MODEL:-}" ]] && args+=(-e "SAPPER_MODEL=$SAPPER_MODEL")
 [[ -n "${SAPPER_MODEL_FLASH:-}" ]] && args+=(-e "SAPPER_MODEL_FLASH=$SAPPER_MODEL_FLASH")
 for key in LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO \
@@ -90,7 +91,7 @@ for key in LTSEC_PATH_TASK LTSEC_PATH_COMMIT LTSEC_PATH_SUBMIT LTSEC_PATH_INFO \
            SAPPER_PAN_DOWNLOADER SAPPER_PAN_DOWNLOAD_CMD SAPPER_PAN_TIMEOUT_S \
            SAPPER_PAN_DOWNLOAD_LIB \
            BAIDUPCS_COOKIES BAIDUPCS_CONFIG_HOME YOUGET_COOKIES YTDLP_COOKIES; do
-  [[ -n "${!key:-}" ]] && args+=(-e "$key=${!key}")
+  [[ -n "${!key:-}" ]] && args+=(-e "$key")
 done
 
 docker "${args[@]}" "$IMAGE"

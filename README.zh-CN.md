@@ -17,6 +17,24 @@
 
 ### 本地数据与恢复
 
+工作流的运行状态仍保存在 JSON 中。停止写入后，可以把项目图备份到仓库外的 SQLite 文件，再恢复到全新目录核对。
+
+```sh
+sapper snapshot backup ../review.sapper.sqlite
+sapper --store ../review-copy snapshot restore ../review.sapper.sqlite
+sapper --store ../review-copy validate
+```
+
+新版 SQLite 快照提供 `project`、`facts`、`intents`、`dependencies` 和 `hints` 五张只读核查用表。原始字节保存在 `files` 中。恢复时会核对摘要、外键及各表与原始记录是否一致。请勿直接编辑快照。旧快照仍可直接恢复，也可用以下命令另存为新版。
+
+```sh
+sapper snapshot upgrade ../old.sapper.sqlite --out ../v2.sapper.sqlite
+```
+
+快照仅包含 `project.json` 和 `facts/`、`intents/`、`hints/`，不含组织记忆、日志、附件和会话。请单独保留完整工作目录。快照未加密，只恢复可信来源。备份文件名须以 `.sapper.sqlite` 结尾，目标文件系统需支持硬链接。已有文件和目录不会被覆盖。
+
+`teardown --purge` 现在会把整个目录移到同级的 `.sapper.backup-*`，敏感数据仍然保留。请先停止所有写入。启动脚本支持从环境读取凭据，避免在命令行中输入密钥。容器环境及 Docker 元数据仍可能包含这些值。
+
 - 首次修改已有的 `settings.json` 前，程序会在同目录保存一份 `settings.json.bak`，后续修改会保留这份原始备份。恢复前请先对比两个文件，保留你后来添加的设置。遇到重复的 JSON 键，程序会停止写入。
 - `sapper view` 生成的 `sapper-graph.html` 包含完整图数据，离线也能打开。请按敏感文件保管。再次导出可用 `--out` 指定新文件名。
 - `sapper view --serve` 默认只监听本机，每两秒刷新一次。任何能访问该端口的人都能读取图数据。页面上的暂停按钮只停止刷新，按 Ctrl+C 才会关闭服务。
@@ -253,7 +271,7 @@ PowerShell：
 powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session=xxxxxxxx" -AuthToken "你的Key"
 ```
 
-脚本默认连接 `https://ctf.show`、网关 `http://host.docker.internal:7863`、总时长 470 分钟。其余参数（`-BaseUrl`、`-Gateway`、`-Model`、`-DataDir`、`-Minutes`、`-MaxWorkers`）见脚本开头的说明。每次运行脚本会先删除同名旧容器再新建。
+脚本默认连接 `https://ctf.show`、网关 `http://host.docker.internal:7863`、总时长 470 分钟。其余参数（`-BaseUrl`、`-Gateway`、`-Model`、`-DataDir`、`-Minutes`、`-MaxWorkers`）见脚本开头的说明。同名容器已存在时，Docker 会拒绝新建，原容器保留。
 
 **方式二：直接用 docker run**
 

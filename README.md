@@ -17,6 +17,24 @@
 
 ### Local data and recovery
 
+Pause writers before backing up workflow state. Live storage remains JSON.
+
+```sh
+sapper snapshot backup ../review.sapper.sqlite
+sapper --store ../review-copy snapshot restore ../review.sapper.sqlite
+sapper --store ../review-copy validate
+```
+
+Version 2 snapshots expose `project`, `facts`, `intents`, `dependencies` and `hints` for offline review. Treat these tables as read-only. Restore checks the digest, foreign keys and table contents against the original bytes in `files`. Version 1 snapshots can be restored directly or upgraded into a new file.
+
+```sh
+sapper snapshot upgrade ../old.sapper.sqlite --out ../v2.sapper.sqlite
+```
+
+Snapshots include only project.json, facts, intents and hints. Preserve the full working directory separately for organization memory, logs, attachments and sessions. Snapshots are unencrypted. Restore trusted files only. Use the required `.sapper.sqlite` suffix and a filesystem supporting hard links. Existing destinations are refused.
+
+`teardown --purge` now archives the entire store beside the original, retaining sensitive files. Stop writers first. Use environment variables for launcher credentials to avoid exposing them in command arguments. Container environments and Docker metadata can still contain credentials.
+
 - Before the first edit to an existing `settings.json`, sapper saves the original bytes in `settings.json.bak` alongside it. Later edits preserve that backup. Compare both files before restoring to keep any newer settings. Duplicate JSON keys stop the edit.
 - `sapper view` embeds the full graph in `sapper-graph.html`. Treat this offline snapshot as sensitive. Use `--out` with a new filename for another export.
 - `sapper view --serve` listens on loopback by default and refreshes every two seconds. Anyone who can reach the port can read the graph. Pausing stops page updates. Press Ctrl+C to stop the server.
@@ -350,8 +368,8 @@ powershell -ExecutionPolicy Bypass -File docker\run-ctfd.ps1 -CtfCookie "session
 
 The script defaults to `https://ctf.show`, gateway `http://host.docker.internal:7863`
 and a 470 minute budget. Other options (`-BaseUrl`, `-Gateway`, `-Model`,
-`-DataDir`, `-Minutes`, `-MaxWorkers`) are listed at the top of the script. Each
-run removes the old container of the same name first.
+`-DataDir`, `-Minutes`, `-MaxWorkers`) are listed at the top of the script.
+Docker rejects a duplicate name and preserves the existing container.
 
 **Option 2: plain docker run**
 

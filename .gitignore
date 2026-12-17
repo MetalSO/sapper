@@ -46,3 +46,6 @@ COMMANDER-HANDOVER.md
 !.env.example
 /runs/
 /fleet.json
+
+# Private workflow snapshots
+**/*.sapper.sqlite*

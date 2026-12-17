@@ -42,21 +42,22 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   exit 1
 fi
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+# Docker reserves the name atomically. Never remove an existing container.
 
 # Git Bash rewrites arguments that look like paths; keep the volume spec verbatim.
 export MSYS_NO_PATHCONV=1
 args=(run -d --name "$NAME")
 if [[ -n "${DATA_DIR:-}" ]]; then
-  mkdir -p "$DATA_DIR"
+  mkdir -p -- "$DATA_DIR"
+  [[ -d "$DATA_DIR" && -w "$DATA_DIR" ]] || { echo "Data directory is not writable" >&2; exit 1; }
   args+=(-v "${DATA_DIR}:/work/runs")
 fi
 args+=(
   -e SAPPER_PLATFORM=ctfd
   -e "CTF_BASE_URL=$CTF_BASE_URL"
-  -e "CTF_COOKIE=$CTF_COOKIE"
+  -e CTF_COOKIE
   -e "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
-  -e "ANTHROPIC_AUTH_TOKEN=$ANTHROPIC_AUTH_TOKEN"
+  -e ANTHROPIC_AUTH_TOKEN
   -e "SAPPER_TOTAL_MINUTES=$SAPPER_TOTAL_MINUTES"
   -e "SAPPER_MAX_WORKERS=$SAPPER_MAX_WORKERS"
 )

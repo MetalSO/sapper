@@ -83,7 +83,7 @@ authorized in this project's `.sapper/ai-peers.json`.
 
 ```bash
 sapper teardown            # removes sapper hooks + its AGENTS.md, keeps .sapper/
-sapper teardown --purge    # also deletes the graph data
+sapper teardown --purge    # archives the entire graph directory
 ```
 
 `install.sh --uninstall` removes the `sapper` command and this skill globally, but

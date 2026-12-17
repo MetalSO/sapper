@@ -5,12 +5,12 @@
 # -MatchUrl accepts the competition page link; its UUID is used as the match
 # hash. -MatchHash (a bare UUID) is still accepted; do not pass both.
 param(
-    [Parameter(Mandatory = $true)][string]$Token,
+    [string]$Token = $env:LTSEC_TOKEN,
     [string]$MatchHash = "",
     [string]$MatchUrl = "",
-    [Parameter(Mandatory = $true)][string]$AuthToken,
+    [string]$AuthToken = $env:ANTHROPIC_AUTH_TOKEN,
     [ValidateSet("theory", "jeopardy")][string]$Mode = "theory",
-    [string]$Cookie = "",
+    [string]$Cookie = $env:LTSEC_COOKIE,
     [string]$BaseUrl = "https://jdxab.ltsec.com",
     [string]$Gateway = "http://host.docker.internal:7863",
     # Empty = the image default glm-5.3[1m]. SAPPER_MODEL drives the commander
@@ -47,7 +47,7 @@ if ((Get-DockerExitCode @("image", "inspect", $Image)) -ne 0) {
     exit 1
 }
 
-$null = Get-DockerExitCode @("rm", "-f", $Name)
+. "$PSScriptRoot/docker-private-env.ps1"
 
 $platform = if ($Mode -eq "jeopardy") { "ltsec-jeopardy" } else { "ltsec" }
 if ($MatchHash -eq "" -and $MatchUrl -eq "") {
@@ -62,29 +62,32 @@ if ($MatchHash -eq "") {
     }
     $MatchHash = $uuid.Value.ToLower()
 }
+$privateEnv = @{ ANTHROPIC_AUTH_TOKEN = $AuthToken; LTSEC_TOKEN = $Token }
+if ($privateEnv.Values -contains $null -or $privateEnv.Values -contains "") { throw "Missing required credential" }
+if ($Cookie) { $privateEnv["LTSEC_COOKIE"] = $Cookie }
 $runArgs = @("run", "-d", "--name", $Name)
 if ($DataDir -ne "") {
-    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    $DataDir = Assert-WritableDataDirectory -Directory $DataDir
     $runArgs += @("-v", "$($DataDir):/work/runs")
 }
 $runArgs += @(
     "-e", "SAPPER_PLATFORM=$platform",
     "-e", "LTSEC_BASE_URL=$BaseUrl",
-    "-e", "LTSEC_TOKEN=$Token",
+    "-e", "LTSEC_TOKEN",
     "-e", "LTSEC_MATCH_HASH=$MatchHash",
     "-e", "ANTHROPIC_BASE_URL=$Gateway",
-    "-e", "ANTHROPIC_AUTH_TOKEN=$AuthToken",
+    "-e", "ANTHROPIC_AUTH_TOKEN",
     "-e", "SAPPER_TOTAL_MINUTES=$Minutes",
     "-e", "SAPPER_MAX_WORKERS=$MaxWorkers"
 )
-if ($Cookie -ne "") { $runArgs += @("-e", "LTSEC_COOKIE=$Cookie") }
+if ($Cookie) { $runArgs += @("-e", "LTSEC_COOKIE") }
 if ($Model -ne "") { $runArgs += @("-e", "SAPPER_MODEL=$Model") }
 foreach ($key in @("LTSEC_PATH_TASK", "LTSEC_PATH_COMMIT", "LTSEC_PATH_SUBMIT", "LTSEC_PATH_INFO", "LTSEC_JEOPARDY_PATH_TASK", "LTSEC_JEOPARDY_PATH_DETAIL", "LTSEC_JEOPARDY_PATH_CREATE", "LTSEC_JEOPARDY_PATH_DESTROY", "LTSEC_JEOPARDY_PATH_DELAY", "LTSEC_JEOPARDY_PATH_INFO", "LTSEC_JEOPARDY_PATH_ATTACHMENT", "LTSEC_JEOPARDY_PATH_SUBMIT", "LTSEC_JEOPARDY_INSTANCE_WAIT_S", "SAPPER_ATTACHMENT_DOWNLOAD", "SAPPER_PAN_DOWNLOADER", "SAPPER_PAN_DOWNLOAD_CMD", "SAPPER_PAN_TIMEOUT_S", "SAPPER_PAN_DOWNLOAD_LIB", "BAIDUPCS_COOKIES", "BAIDUPCS_CONFIG_HOME", "YOUGET_COOKIES", "YTDLP_COOKIES")) {
     $value = [Environment]::GetEnvironmentVariable($key)
-    if ($value) { $runArgs += @("-e", "$key=$value") }
+    if ($value) { $runArgs += @("-e", $key) }
 }
 $runArgs += $Image
-docker @runArgs
+Invoke-PrivateDockerRun -DockerArgs $runArgs -PrivateEnv $privateEnv
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> started container '$Name'"
