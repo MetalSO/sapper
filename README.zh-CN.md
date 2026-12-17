@@ -15,6 +15,12 @@
 
 **⚠️ 仅限授权安全测试用途——见 [DISCLAIMER.md](DISCLAIMER.md)。**
 
+### 本地数据与恢复
+
+- 首次修改已有的 `settings.json` 前，程序会在同目录保存一份 `settings.json.bak`，后续修改会保留这份原始备份。恢复前请先对比两个文件，保留你后来添加的设置。遇到重复的 JSON 键，程序会停止写入。
+- `sapper view` 生成的 `sapper-graph.html` 包含完整图数据，离线也能打开。请按敏感文件保管。再次导出可用 `--out` 指定新文件名。
+- `sapper view --serve` 默认只监听本机，每两秒刷新一次。任何能访问该端口的人都能读取图数据。页面上的暂停按钮只停止刷新，按 Ctrl+C 才会关闭服务。
+
 ## 60 秒认识 sapper
 
 <https://github.com/user-attachments/assets/f300280a-4597-40a3-b036-8f235fbee00e>

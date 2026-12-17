@@ -36,3 +36,13 @@ docker/ENV-COMMANDER.md
 COMMANDER-HANDOVER.md
 
 # Tests are tracked in git (tests/).
+
+# Local configuration, backups and session data
+.workbuddy/
+.claude/settings.json.bak
+.claude/.settings.json.*.tmp
+.env
+.env.*
+!.env.example
+/runs/
+/fleet.json

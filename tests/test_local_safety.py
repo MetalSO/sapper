@@ -131,3 +131,76 @@ class LocalSafetyTests(unittest.TestCase):
         with self.assertRaises(sapper.FGError):
             sapper.cmd_view(self.args)
         self.assertEqual(out.read_text(), "mine")
+
+    def test_duplicate_nested_keys_are_not_silently_lost(self):
+        self.config.parent.mkdir()
+        raw = b'{"env":{"name":"one","name":"two"}}'
+        self.config.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            settings.add(self.config, "/local/sapper-hook.py")
+        self.assertEqual(self.config.read_bytes(), raw)
+        self.assertFalse(self.config.with_suffix(".json.bak").exists())
+
+    def test_first_remove_preserves_original_bytes(self):
+        script = "/local/sapper-hook.py"
+        settings.add(self.config, script)
+        original = b"\xef\xbb\xbf" + self.config.read_bytes()
+        self.config.write_bytes(original)
+        backup = self.config.with_suffix(".json.bak")
+        self.assertFalse(settings.add(self.config, script)[0])
+        self.assertFalse(backup.exists())
+        self.assertTrue(settings.remove(self.config, script)[0])
+        settings.add(self.config, script)
+        self.assertEqual(backup.read_bytes(), original)
+
+    def test_failed_backup_keeps_original_and_cleans_temporary_files(self):
+        self.config.parent.mkdir()
+        self.config.write_bytes(b"{}")
+        with patch.object(settings.shutil, "copyfileobj", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                settings.add(self.config, "/local/sapper-hook.py")
+        self.assertEqual(self.config.read_bytes(), b"{}")
+        self.assertEqual({p.name for p in self.config.parent.iterdir()},
+                         {"settings.json", ".settings.json.lock"})
+
+    def test_live_view_on_ephemeral_port(self):
+        import http.client
+        import re
+        import socketserver
+        import threading
+        from queue import Queue
+
+        self.store.init("", "local test")
+        urls = Queue()
+        args = SimpleNamespace(host="127.0.0.1", port=0)
+        serve = socketserver.BaseServer.serve_forever
+
+        def exercise(server):
+            thread = threading.Thread(target=serve, args=(server, 0.02))
+            thread.start()
+            conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+
+            def get(path, status):
+                conn.request("GET", path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                return response.read().decode()
+
+            try:
+                self.assertEqual(urls.get(timeout=3), f"http://127.0.0.1:{server.server_address[1]}/")
+                page = get("/", 200)
+                poll, = re.findall(r'const POLL_URL = "([^"]+)";', page)
+                self.assertEqual(page.count(poll), 1)
+                self.assertEqual(json.loads(get(poll, 200))["project"]["goal"], "local test")
+                get("/missing", 404)
+                with patch.object(sapper, "build_graph_view", side_effect=OSError("private path")):
+                    self.assertNotIn("private path", get(poll, 500))
+            finally:
+                conn.close()
+                server.shutdown()
+                thread.join()
+
+        with patch.object(sapper, "_try_open_url", urls.put), patch.object(
+                socketserver.BaseServer, "serve_forever", exercise):
+            sapper._view_serve(self.store, args)

@@ -3818,7 +3818,8 @@ def _load_view_template() -> str:
 def _render_static_html(store: Store) -> str:
     """Inline the current graph into the HTML template as a snapshot."""
     tpl = _load_view_template()
-    g = build_graph_view(store)
+    with store.locked():
+        g = build_graph_view(store)
     # The JSON is embedded inside a <script>.  JSON escaping alone does not
     # prevent a fact containing `</script>` from terminating that script before
     # the browser parses it.  Escape HTML-significant characters while keeping
@@ -3852,7 +3853,8 @@ def cmd_view(args) -> int:
     out = Path(args.out) if args.out else (store.root.parent / "sapper-graph.html")
     html = _render_static_html(store)
     try:
-        with out.open("x", encoding="utf-8") as fh:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(html)
     except FileExistsError as exc:
         raise FGError(f"{out} already exists; choose a different --out path") from exc
@@ -3902,59 +3904,48 @@ def _view_serve(store: Store, args) -> int:
         def log_message(self, *a):  # silence default logging
             pass
 
+        def respond(self, status, content_type, body):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
-            if self.path.split("?")[0] == poll_path:
+            path = self.path.partition("?")[0]
+            if path == poll_path:
                 try:
                     with store.locked():
-                        g = build_graph_view(store)
-                except Exception as exc:
-                    body = json.dumps({"error": str(exc)}).encode("utf-8")
-                    self.send_response(500)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                        graph = build_graph_view(store)
+                    body = json.dumps(graph, ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    self.respond(500, "application/json", b'{"error":"Graph unavailable"}')
                     return
-                body = json.dumps(g, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                # No CORS header — same-origin only. The bundled page is served
-                # from the same host:port, so it doesn't need cross-origin reads.
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            if self.path == "/" or self.path == "/index.html":
-                tpl = _load_view_template()
-                tpl = tpl.replace('"__POLL_URL__"', f'"{poll_path}"')
-                body = tpl.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            self.send_response(404)
-            self.end_headers()
-
-    url = f"http://{host}:{port}/"
-    print(f"[view] serving fact-graph  →  {url}")
-    print(f"[view] polling JSON at     →  http://{host}:{port}{poll_path}")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print("[view] WARNING: bound to a non-loopback host — the graph is "
-              "readable by anyone who reaches this port.")
-    print("[view] the page auto-refreshes every 2s. Ctrl-C to stop.")
+                self.respond(200, "application/json", body)
+            elif path in ("/", "/index.html"):
+                tpl = _load_view_template().replace(
+                    "/*__POLL_URL__*/ null", json.dumps(poll_path)
+                )
+                self.respond(200, "text/html", tpl.encode("utf-8"))
+            else:
+                self.respond(404, "text/plain", b"Not found")
 
     class Server(socketserver.ThreadingTCPServer):
         allow_reuse_address = True
         daemon_threads = True
 
-    # open the browser a moment after the server is up
-    threading.Timer(0.4, _try_open_url, args=(url,)).start()
-
     try:
         with Server((host, port), Handler) as httpd:
+            url = f"http://{host}:{httpd.server_address[1]}/"
+            print(f"[view] serving fact-graph at {url}")
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                print("[view] WARNING: anyone who reaches this port can read the graph.")
+            print("[view] the page auto-refreshes every 2s. Ctrl-C to stop.")
+            threading.Thread(target=_try_open_url, args=(url,), daemon=True).start()
             httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n[view] stopped.")
@@ -4842,11 +4833,13 @@ def build_parser() -> argparse.ArgumentParser:
             "that auto-refreshes every 2s as the graph changes."
         ),
     )
-    sp.add_argument("--out", default=None, help="output html path (static mode)")
-    sp.add_argument("--serve", action="store_true", help="serve a live auto-refreshing page")
-    sp.add_argument("--host", default="127.0.0.1")
-    sp.add_argument("--port", type=int, default=8765)
-    sp.add_argument("--print", action="store_true", help="print the static html to stdout")
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument("--out", help="create a new snapshot without overwriting an existing file")
+    mode.add_argument("--print", action="store_true", help="print the static HTML to stdout")
+    mode.add_argument("--serve", action="store_true", help="serve a live auto-refreshing page")
+    sp.add_argument("--host", default="127.0.0.1",
+                    help="bind address (default 127.0.0.1). Anyone with access can read the graph")
+    sp.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765, 0 for automatic)")
     sp.set_defaults(func=cmd_view)
 
 

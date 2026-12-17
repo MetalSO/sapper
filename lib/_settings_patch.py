@@ -63,12 +63,21 @@ def _cmd(hook_script: str, arg: str) -> str:
     return f"{py} {script} {arg}"
 
 
+def _unique_object(pairs: list) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
 def _load_settings(settings_path: Path) -> dict:
     if not settings_path.exists():
         return {}
     try:
-        raw = settings_path.read_text(encoding="utf-8") or "{}"
-        data = json.loads(raw)
+        raw = settings_path.read_text(encoding="utf-8-sig") or "{}"
+        data = json.loads(raw, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as exc:
         raise ValueError(
             f"{settings_path} is not valid JSON ({exc.msg} at line {exc.lineno}). "
@@ -79,6 +88,8 @@ def _load_settings(settings_path: Path) -> dict:
             f"{settings_path} is not valid UTF-8 ({exc}). "
             f"Fix it by hand before re-running sapper setup."
         )
+    except ValueError as exc:
+        raise ValueError(f"{settings_path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{settings_path} must contain a JSON object at the top level")
     return data
@@ -107,6 +118,29 @@ def _event_groups(hooks: dict, event: str, *, create: bool) -> list[dict]:
     return groups
 
 
+def _backup_once(path: Path) -> None:
+    """Publish a complete backup without following or replacing links."""
+    backup = path.with_suffix(path.suffix + ".bak")
+    if backup.is_symlink() or (backup.exists() and not backup.is_file()):
+        raise ValueError(f"unsafe backup path: {backup}")
+    if backup.exists():
+        return
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as dst, path.open("rb") as src:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        if os.name == "nt":
+            # Windows rename is exclusive and also works on volumes without hard links.
+            tmp.rename(backup)
+        else:
+            os.link(tmp, backup)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _write_settings(settings_path: Path, data: dict) -> None:
     """Atomically replace settings.json so an interrupted patch cannot leave
     Claude Code with truncated JSON."""
@@ -123,6 +157,7 @@ def _write_settings(settings_path: Path, data: dict) -> None:
             os.fsync(fh.fileno())
         if settings_path.exists():
             shutil.copymode(settings_path, tmp)
+            _backup_once(settings_path)
         os.replace(tmp, settings_path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -163,11 +198,6 @@ def add(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
 
 def _add(settings_path: Path, hook_script: str) -> tuple[bool, list[str]]:
     data = _load_settings(settings_path)
-    if settings_path.exists():
-        bak = settings_path.with_suffix(settings_path.suffix + ".bak")
-        if not bak.exists():
-            shutil.copy2(settings_path, bak)
-
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise ValueError("settings 'hooks' must be an object")

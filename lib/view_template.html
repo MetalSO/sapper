@@ -149,13 +149,14 @@
 <script>
 /* ---- data source: static-inline OR polling endpoint ---- */
 const INLINE = /*__GRAPH_JSON__*/ null /*__END__*/;
-const POLL_URL = "__POLL_URL__";
+const POLL_URL = /*__POLL_URL__*/ null;
 
 async function fetchGraph(){
   if (INLINE) return INLINE;
-  if (!POLL_URL || POLL_URL === "__POLL_URL__") return null;
+
   const r = await fetch(POLL_URL, {cache:"no-store"});
-  return await r.json();
+  if (!r.ok) throw new Error("Graph unavailable");
+  return r.json();
 }
 
 /* ---- layout: layered DAG ---- */
@@ -250,12 +251,12 @@ function render(g){
   const fc=(g.facts||[]).length, oi=(g.intents||[]).filter(x=>!x.to).length, di=(g.intents||[]).length-oi, hc=(g.hints||[]).length;
   $("stats").innerHTML = `<span><b>${fc}</b> facts</span><span><b>${oi}</b> open</span><span><b>${di}</b> done</span><span><b>${hc}</b> hints</span>`;
 
+  $("detail").classList.remove("show");
   const L = layout(g);
   if(!L.pos || !Object.keys(L.pos).length){ $("empty").style.display="flex"; return; }
   $("empty").style.display="none";
 
-  const svg=$("svg"), vp=$("viewport");
-  svg.setAttribute("viewBox",`0 0 ${L.width} ${L.height}`);
+  bounds = {x:0, y:0, w:L.width, h:L.height};
 
   // edges
   const eg=$("edges"); eg.innerHTML="";
@@ -366,8 +367,8 @@ function showFact(f,g){
     ${f.doc?`<div class="k">doc (detailed) <span style="color:var(--cyan)">📄</span></div><pre>${esc(f.doc)}</pre>`:""}
     <div class="k">created</div><div class="v">${esc(f.created_at||"")} · ${esc(f.creator||"")}</div>
     ${f.source_intent?`<div class="k">produced by</div><div class="v">${esc(f.source_intent)}</div>`:""}
-    <div class="k">produced by ${inE.length} intent(s)</div><div class="v">${inE.map(i=>i.id).join(", ")||"—"}</div>
-    <div class="k">feeds ${outE.length} intent(s)</div><div class="v">${outE.map(i=>i.id).join(", ")||"—"}</div>`);
+    <div class="k">produced by ${inE.length} intent(s)</div><div class="v">${inE.map(i=>esc(i.id)).join(", ")||"—"}</div>
+    <div class="k">feeds ${outE.length} intent(s)</div><div class="v">${outE.map(i=>esc(i.id)).join(", ")||"—"}</div>`);
   title(f.title?`${f.id} · ${f.title}`:f.id);
 }
 function showIntent(i,g){
@@ -414,10 +415,10 @@ function unhighlight(){
 }
 
 /* ---- pan / zoom ---- */
-let vb={x:0,y:0,w:1000,h:700}, dragging=null;
+let bounds={x:0,y:0,w:1000,h:700}, vb={...bounds}, dragging=null;
 const svgEl=document.getElementById("svg");
 function fit(){
-  const L=svgEl.viewBox.baseVal; vb={x:L.x,y:L.y,w:L.width,h:L.height}; applyVB();
+  vb={...bounds}; applyVB();
 }
 function applyVB(){svgEl.setAttribute("viewBox",`${vb.x} ${vb.y} ${vb.w} ${vb.h}`);}
 svgEl.addEventListener("mousedown",e=>{if(e.target.closest(".node")||e.target.closest(".edge-label"))return;dragging={x:e.clientX,y:e.clientY};});
@@ -427,25 +428,45 @@ svgEl.addEventListener("wheel",e=>{e.preventDefault();const r=svgEl.getBoundingC
 document.getElementById("btn-fit").onclick=fit;
 
 /* ---- refresh loop ---- */
-let auto=false, timer=null, lastGraph=null;
-async function refresh(){
-  try{
-    const g=await fetchGraph();
-    if(JSON.stringify(g)!==JSON.stringify(lastGraph)){ lastGraph=g; render(g); }
-  }catch(e){ document.getElementById("live-txt").textContent="error"; }
+const toggle = document.getElementById("btn-autorefresh");
+const reload = document.getElementById("btn-refresh");
+const live = document.getElementById("live");
+let auto = Boolean(POLL_URL), timer, lastGraph, pending = false, failed = false;
+
+function updateStatus(){
+  live.classList.toggle("off", !auto || failed);
+  document.getElementById("live-txt").textContent =
+    failed ? "error" : !POLL_URL ? "static" : auto ? "live" : "paused";
+  toggle.setAttribute("aria-pressed", String(auto));
+  toggle.textContent = auto ? "pause" : "resume";
 }
-document.getElementById("btn-refresh").onclick=refresh;
-document.getElementById("btn-autorefresh").onclick=()=>{
-  auto=!auto;
-  const live=document.getElementById("live");
-  if(auto){
-    live.classList.remove("off");
-    document.getElementById("live-txt").textContent = POLL_URL && POLL_URL!=="__POLL_URL__" ? "live" : "static";
-    timer=setInterval(refresh, 2000);
-  } else {
-    live.classList.add("off"); document.getElementById("live-txt").textContent="paused";
-    clearInterval(timer); timer=null;
+async function refresh(){
+  if(pending) return;
+  pending = true;
+  clearTimeout(timer);
+  try {
+    const g = await fetchGraph();
+    const snapshot = JSON.stringify(g);
+    if(snapshot !== lastGraph){
+      render(g);
+      lastGraph = snapshot;
+    }
+    failed = false;
+  } catch {
+    failed = true;
+  } finally {
+    pending = false;
+    updateStatus();
+    if(auto) timer = setTimeout(refresh, 2000);
   }
+}
+toggle.hidden = reload.hidden = !POLL_URL;
+reload.onclick = refresh;
+toggle.onclick = ()=>{
+  auto = !auto;
+  clearTimeout(timer);
+  updateStatus();
+  if(auto) refresh();
 };
 refresh();
 </script>

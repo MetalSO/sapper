@@ -15,6 +15,12 @@
 
 **⚠️ AUTHORIZED SECURITY TESTING ONLY — see [DISCLAIMER.md](DISCLAIMER.md).**
 
+### Local data and recovery
+
+- Before the first edit to an existing `settings.json`, sapper saves the original bytes in `settings.json.bak` alongside it. Later edits preserve that backup. Compare both files before restoring to keep any newer settings. Duplicate JSON keys stop the edit.
+- `sapper view` embeds the full graph in `sapper-graph.html`. Treat this offline snapshot as sensitive. Use `--out` with a new filename for another export.
+- `sapper view --serve` listens on loopback by default and refreshes every two seconds. Anyone who can reach the port can read the graph. Pausing stops page updates. Press Ctrl+C to stop the server.
+
 ## Meet sapper in 60 seconds
 
 https://github.com/user-attachments/assets/1560dc0c-2c92-42b8-a42f-698848fb5878
