@@ -226,7 +226,7 @@ function factKind(f, intents, g){
 }
 
 function statusColor(i){
-  if(i.to==="goal"||i.to) return "#10b981";
+  if(i.to) return "#10b981";
   if(i.requires_confirmation && !i.confirmed_at) return "#f43f5e";
   if(i.status==="claimed") return "#facc15";
   if(i.to===null) return "#f59e0b"; // open
@@ -238,6 +238,20 @@ function trunc(s,n){s=s||"";return s.length>n?s.slice(0,n-1)+"…":s;}
 
 function nodeFill(kind){return {seed:"url(#g-blue)",derived:"url(#g-teal)",goal:"url(#g-amber)",
   host:"url(#g-host)",service:"url(#g-service)",cred:"url(#g-cred)",vuln:"url(#g-vuln)",loot:"url(#g-loot)",flag:"url(#g-flag)"}[kind]||"url(#g-cyan)";}
+
+function svgChild(parent, tag, attrs, text){
+  const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for(const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
+  if(text!==undefined) el.textContent=text;
+  parent.appendChild(el);
+  return el;
+}
+
+function interactive(el, show, hover){
+  el.addEventListener("click",show);
+  el.addEventListener("mouseenter",hover);
+  el.addEventListener("mouseleave",unhighlight);
+}
 
 function render(g){
   const $ = id=>document.getElementById(id);
@@ -260,98 +274,48 @@ function render(g){
 
   // edges
   const eg=$("edges"); eg.innerHTML="";
-  L.edges.forEach((e,idx)=>{
-    const s=L.pos[e.from];
-    const x1=s.x+190, y1=s.y+58/2;
-    let x2,y2;
-    if(e.to){ const t=L.pos[e.to]; x2=t.x; y2=t.y+58/2; }
-    else { x2=e.vx; y2=e.vy; }
-    const mx=(x1+x2)/2;
-    const col=statusColor(e.intent);
-    const dash = e.intent.to===null ? "6 5" : null;
-    const mk = e.intent.to===null ? "" : `marker-end="url(#ah-${col==='#10b981'?'teal':col==='#f59e0b'?'amber':col==='#f43f5e'?'rose':'dim'})"`;
-    const path=`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
-    const p=document.createElementNS("http://www.w3.org/2000/svg","path");
-    p.setAttribute("d",path); p.setAttribute("stroke",col);
-    p.setAttribute("stroke-width", e.intent.to===null?1.6:2);
-    p.setAttribute("fill","none");
-    if(dash)p.setAttribute("stroke-dasharray",dash);
-    if(mk)p.setAttribute("marker-end",`url(#ah-${col==='#10b981'?'teal':col==='#f59e0b'?'amber':col==='#f43f5e'?'rose':'dim'})`);
-    p.setAttribute("class","edge"); p.dataset.intent=e.intent.id;
-    eg.appendChild(p);
+  for(const {from,to,vx,vy,intent} of L.edges){
+    const x1=L.pos[from].x+190, y1=L.pos[from].y+29;
+    const x2=to?L.pos[to].x:vx, y2=to?L.pos[to].y+29:vy;
+    const mx=(x1+x2)/2, col=statusColor(intent);
+    const open=intent.to===null;
+    const arrow={"#10b981":"teal","#f59e0b":"amber","#f43f5e":"rose"}[col]||"dim";
+    const edge=svgChild(eg,"path",{
+      d:`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`,
+      stroke:col,"stroke-width":open?1.6:2,fill:"none",class:"edge",
+      ...(open?{"stroke-dasharray":"6 5"}:{"marker-end":`url(#ah-${arrow})`})
+    });
+    edge.dataset.intent=intent.id;
 
-    // midpoint label pill — shows the intent TITLE (or id) so the edge reads as chinese
-    const lx=mx, ly=(y1+y2)/2;
-    const label = e.intent.title || e.intent.id;
-    const pill=document.createElementNS("http://www.w3.org/2000/svg","g");
-    pill.setAttribute("class","edge-label"); pill.dataset.intent=e.intent.id;
-    pill.setAttribute("transform",`translate(${lx},${ly})`);
-    const w=Math.max(40, label.length*9+12);
-    const r=document.createElementNS("http://www.w3.org/2000/svg","rect");
-    r.setAttribute("x",-w/2);r.setAttribute("y",-10);r.setAttribute("width",w);r.setAttribute("height",20);
-    r.setAttribute("rx",10); r.setAttribute("fill","#0e1422"); r.setAttribute("stroke",col); r.setAttribute("stroke-width",1);
-    const t=document.createElementNS("http://www.w3.org/2000/svg","text");
-    t.setAttribute("text-anchor","middle"); t.setAttribute("y",5); t.setAttribute("fill",col);
-    t.setAttribute("font-size","11"); t.setAttribute("font-weight","700");
-    t.textContent=label;
-    pill.appendChild(r); pill.appendChild(t);
-    pill.addEventListener("click",()=>showIntent(e.intent, g));
-    pill.addEventListener("mouseenter",()=>highlight(e.intent.id));
-    pill.addEventListener("mouseleave",()=>unhighlight());
-    eg.appendChild(pill);
-  });
+    const label=intent.title||intent.id, w=Math.max(40,label.length*9+12);
+    const pill=svgChild(eg,"g",{class:"edge-label",transform:`translate(${mx},${(y1+y2)/2})`});
+    pill.dataset.intent=intent.id;
+    svgChild(pill,"rect",{x:-w/2,y:-10,width:w,height:20,rx:10,
+      fill:"#0e1422",stroke:col,"stroke-width":1});
+    svgChild(pill,"text",{"text-anchor":"middle",y:5,fill:col,"font-size":11,"font-weight":700},label);
+    interactive(pill,()=>showIntent(intent,g),()=>highlight(intent.id));
+  }
 
-  // nodes
   const ng=$("nodes"); ng.innerHTML="";
-  Object.keys(L.pos).forEach(id=>{
-    const f=L.byId[id]; const p=L.pos[id];
-    const kind=factKind(f);
-    const g2=document.createElementNS("http://www.w3.org/2000/svg","g");
-    g2.setAttribute("class","node "+(kind==="goal"?"goal":""));
-    g2.setAttribute("transform",`translate(${p.x},${p.y})`);
-    g2.dataset.fact=id;
-    const rect=document.createElementNS("http://www.w3.org/2000/svg","rect");
-    rect.setAttribute("width",205); rect.setAttribute("height",64);
-    rect.setAttribute("rx",10); rect.setAttribute("fill",nodeFill(kind));
-    rect.setAttribute("stroke", kind==="goal"?"#fbbf24":"rgba(255,255,255,.12)");
-    rect.setAttribute("stroke-width", kind==="goal"?1.6:1);
-    g2.appendChild(rect);
-    // top-left: id chip
-    const idt=document.createElementNS("http://www.w3.org/2000/svg","text");
-    idt.setAttribute("class","id"); idt.setAttribute("x",12); idt.setAttribute("y",22);
-    idt.textContent = kind==="goal"?"★ goal":(f.kind&&f.kind!=="note"?id+" · "+f.kind:id);
-    g2.appendChild(idt);
-    // main label: TITLE (chinese) big, fallback to truncated description
-    const dt=document.createElementNS("http://www.w3.org/2000/svg","text");
-    dt.setAttribute("x",12); dt.setAttribute("y",44);
-    dt.setAttribute("fill", kind==="goal"?"#fff":"rgba(230,237,247,.92)");
-    dt.setAttribute("font-size","13"); dt.setAttribute("font-weight","600");
-    if(kind==="goal"){
-      dt.textContent = trunc(f.description||"",16);
-    } else if(f.title){
-      dt.textContent = trunc(f.title,14);
-    } else {
-      dt.setAttribute("class","desc");
-      dt.setAttribute("font-size","10.5"); dt.setAttribute("font-weight","400");
-      dt.setAttribute("fill","rgba(230,237,247,.6)");
-      dt.textContent = trunc(f.description||"",30);
+  for(const [id,{x,y}] of Object.entries(L.pos)){
+    const f=L.byId[id], kind=factKind(f), goal=kind==="goal";
+    const node=svgChild(ng,"g",{class:goal?"node goal":"node ",transform:`translate(${x},${y})`});
+    node.dataset.fact=id;
+    svgChild(node,"rect",{width:205,height:64,rx:10,fill:nodeFill(kind),
+      stroke:goal?"#fbbf24":"rgba(255,255,255,.12)","stroke-width":goal?1.6:1});
+    const chip=f.kind&&f.kind!=="note"?id+" · "+f.kind:id;
+    svgChild(node,"text",{class:"id",x:12,y:22},goal?"★ goal":chip);
+    if(goal||f.title){
+      svgChild(node,"text",{x:12,y:44,fill:goal?"#fff":"rgba(230,237,247,.92)",
+        "font-size":13,"font-weight":600},goal?trunc(f.description,16):trunc(f.title,14));
+    }else{
+      svgChild(node,"text",{x:12,y:44,class:"desc",fill:"rgba(230,237,247,.6)",
+        "font-size":10.5,"font-weight":400},trunc(f.description,30));
     }
-    g2.appendChild(dt);
-    // doc badge: a small 📄 in the top-right corner when the node has a detailed doc
-    if(f.doc){
-      const badge=document.createElementNS("http://www.w3.org/2000/svg","text");
-      badge.setAttribute("x",196); badge.setAttribute("y",18);
-      badge.setAttribute("text-anchor","end");
-      badge.setAttribute("fill","#06b6d4"); badge.setAttribute("font-size","11");
-      badge.setAttribute("title","has detailed doc — click to view");
-      badge.textContent="📄";
-      g2.appendChild(badge);
-    }
-    g2.addEventListener("click",()=>showFact(f,g));
-    g2.addEventListener("mouseenter",()=>highlightFact(id));
-    g2.addEventListener("mouseleave",()=>unhighlight());
-    ng.appendChild(g2);
-  });
+    if(f.doc) svgChild(node,"text",{x:196,y:18,"text-anchor":"end",fill:"#06b6d4",
+      "font-size":11,title:"has detailed doc — click to view"},"📄");
+    interactive(node,()=>showFact(f,g),()=>highlightFact(id));
+  }
   fit();
 }
 
@@ -391,21 +355,14 @@ function highlight(intentId){
   document.querySelectorAll(`#edges .edge, #edges .edge-label`).forEach(e=>e.classList.toggle("dim", e.dataset.intent!==intentId));
 }
 function highlightFact(fid){
-  // Highlight edges + labels whose intent touches this fact (in `from` or `to`),
-  // dim the rest. Uses the last-rendered graph stored on window.__fg (review L3).
-  const g = window.__fg;
-  const touching = new Set();
-  if (g && Array.isArray(g.intents)) {
-    for (const i of g.intents) {
-      const inFrom = (i.from||[]).includes(fid);
-      const isTo = i.to === fid;
-      if (inFrom || isTo) touching.add(i.id);
+  const intents=window.__fg?.intents;
+  const touching=new Set();
+  if(Array.isArray(intents)){
+    for(const i of intents){
+      if(i.to===fid||(i.from||[]).includes(fid)) touching.add(i.id);
     }
   }
-  document.querySelectorAll(`#edges .edge`).forEach(p=>{
-    p.classList.toggle("dim", !touching.has(p.dataset.intent));
-  });
-  document.querySelectorAll(`#edges .edge-label`).forEach(el=>{
+  document.querySelectorAll("#edges .edge, #edges .edge-label").forEach(el=>{
     el.classList.toggle("dim", !touching.has(el.dataset.intent));
   });
   document.querySelectorAll(`#nodes .node`).forEach(n=>n.classList.toggle("dim", n.dataset.fact!==fid));

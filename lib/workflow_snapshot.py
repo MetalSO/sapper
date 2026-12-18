@@ -6,6 +6,7 @@ import re
 import sqlite3
 import tempfile
 from contextlib import closing
+from operator import itemgetter
 from pathlib import Path
 
 
@@ -27,25 +28,26 @@ TABLES = {
 }
 
 
+# JSON fields in SQL column order. Dependencies expand into one row per input.
+PROJECTORS = {
+    "project": itemgetter("id", "origin", "goal", "status"),
+    "facts": itemgetter("id", "description", "creator", "created_at", "source_intent"),
+    "intents": itemgetter("id", "description", "status", "created_at", "to"),
+    "hints": itemgetter("id", "content", "creator", "created_at"),
+}
+
+
 def _rows(records):
     rows = {table: [] for table in TABLES}
     for name, raw in records.items():
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"expected an object in {name}")
+        table = "project" if name == "project.json" else name.partition("/")[0]
         try:
-            key = data["id"]
-            if name == "project.json":
-                rows["project"].append((key, data["origin"], data["goal"], data["status"]))
-            elif name.startswith("facts/"):
-                rows["facts"].append((key, data["description"], data["creator"],
-                                      data["created_at"], data["source_intent"]))
-            elif name.startswith("intents/"):
-                rows["intents"].append((key, data["description"], data["status"],
-                                        data["created_at"], data["to"]))
-                rows["dependencies"].extend((key, i, dep) for i, dep in enumerate(data["from"]))
-            else:
-                rows["hints"].append((key, data["content"], data["creator"], data["created_at"]))
+            rows[table].append(PROJECTORS[table](data))
+            if table == "intents":
+                rows["dependencies"].extend((data["id"], i, dep) for i, dep in enumerate(data["from"]))
         except (KeyError, TypeError) as exc:
             raise ValueError(f"invalid snapshot record: {name}") from exc
     return rows
