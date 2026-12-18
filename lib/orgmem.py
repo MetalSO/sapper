@@ -24,6 +24,11 @@ import sqlite3
 import time
 from pathlib import Path
 
+if __package__:
+    from .sqlite_store import SQLiteStore
+else:
+    from sqlite_store import SQLiteStore
+
 __all__ = ["OrgMemory", "OrgMemError"]
 
 DEFAULT_DB = ".sapper/orgmem.db"
@@ -112,59 +117,22 @@ class OrgMemory:
         self.busy_timeout_ms = busy_timeout_ms
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = SQLiteStore(self.db_path, wal=str(self.db_path) != ":memory:",
+                               timeout_ms=busy_timeout_ms, row_factory=sqlite3.Row)
         self.init_schema()
 
-    # ------------------------------------------------------------------ #
-    # connection / schema
-    # ------------------------------------------------------------------ #
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            str(self.db_path), timeout=self.busy_timeout_ms / 1000.0
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
-        if str(self.db_path) != ":memory:":
-            conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
-
     def init_schema(self) -> None:
-        """Create tables/indexes if missing. Idempotent."""
-        conn = self._connect()
-        try:
-            conn.executescript(_SCHEMA)
-            conn.commit()
-        finally:
-            conn.close()
+        self._db.initialize(_SCHEMA)
 
-    def _query(self, sql: str, args: tuple | list = ()) -> list[sqlite3.Row]:
-        """Run a read-only query on a short-lived connection (closed after)."""
-        conn = self._connect()
-        try:
-            return conn.execute(sql, args).fetchall()
-        finally:
-            conn.close()
-
-    # ------------------------------------------------------------------ #
-    # internal: write helper — business writes + event row in ONE txn
-    # ------------------------------------------------------------------ #
     def _write(self, event_type: str, fn):
         """Run fn(conn)->(payload,result) and append the event atomically."""
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._db.transaction(immediate=True) as conn:
             payload, result = fn(conn)
             conn.execute(
                 "INSERT INTO event(type, payload, created_at) VALUES (?,?,?)",
                 (event_type, _json(payload), _now_iso()),
             )
-            conn.commit()
             return result
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     @staticmethod
     def _row_to_role(row: sqlite3.Row) -> dict:
@@ -219,7 +187,7 @@ class OrgMemory:
         self._write("role.retire", fn)
 
     def get_role(self, role_id: int) -> dict | None:
-        rows = self._query("SELECT * FROM role WHERE role_id = ?", (role_id,))
+        rows = self._db.query("SELECT * FROM role WHERE role_id = ?", (role_id,))
         return self._row_to_role(rows[0]) if rows else None
 
     def list_roles(self, status: str | None = None) -> list[dict]:
@@ -229,7 +197,7 @@ class OrgMemory:
             sql += " WHERE status = ?"
             args = (status,)
         sql += " ORDER BY role_id"
-        return [self._row_to_role(r) for r in self._query(sql, args)]
+        return [self._row_to_role(r) for r in self._db.query(sql, args)]
 
     # ------------------------------------------------------------------ #
     # lineage (hiring bloodline)
@@ -252,14 +220,14 @@ class OrgMemory:
 
     def lineage_parents(self, role_id: int) -> list[dict]:
         """Direct upstream: who hired this role."""
-        return [dict(r) for r in self._query(
+        return [dict(r) for r in self._db.query(
             "SELECT * FROM lineage WHERE child_role_id = ? ORDER BY id",
             (role_id,),
         )]
 
     def lineage_children(self, role_id: int) -> list[dict]:
         """Direct downstream: who this role hired."""
-        return [dict(r) for r in self._query(
+        return [dict(r) for r in self._db.query(
             "SELECT * FROM lineage WHERE parent_role_id = ? ORDER BY id",
             (role_id,),
         )]
@@ -267,7 +235,7 @@ class OrgMemory:
     def _relatives(self, role_id: int, *, upstream: bool) -> list[int]:
         from collections import defaultdict, deque
         edges = defaultdict(list)
-        for row in self._query("SELECT parent_role_id, child_role_id FROM lineage ORDER BY 1, 2"):
+        for row in self._db.query("SELECT parent_role_id, child_role_id FROM lineage ORDER BY 1, 2"):
             parent, child = row
             src, dst = (child, parent) if upstream else (parent, child)
             edges[src].append(dst)
@@ -339,7 +307,7 @@ class OrgMemory:
                 raise OrgMemError("limit must be a non-negative integer")
             sql += " LIMIT ?"
             args.append(limit)
-        return [self._row_to_message(r) for r in self._query(sql, args)]
+        return [self._row_to_message(r) for r in self._db.query(sql, args)]
 
     def list_messages(
         self, kind: str | None = None, since: str | None = None
@@ -353,7 +321,7 @@ class OrgMemory:
             sql += " AND created_at > ?"
             args.append(since)
         sql += " ORDER BY id"
-        return [self._row_to_message(r) for r in self._query(sql, args)]
+        return [self._row_to_message(r) for r in self._db.query(sql, args)]
 
     # ------------------------------------------------------------------ #
     # attempts
@@ -384,24 +352,24 @@ class OrgMemory:
         return self._write("attempt.record", fn)
 
     def attempts_for_challenge(self, challenge_id: str) -> list[dict]:
-        return [dict(r) for r in self._query(
+        return [dict(r) for r in self._db.query(
             "SELECT * FROM attempt WHERE challenge_id = ? ORDER BY id",
             (challenge_id,),
         )]
 
     def attempts_for_role(self, role_id: int) -> list[dict]:
-        return [dict(r) for r in self._query(
+        return [dict(r) for r in self._db.query(
             "SELECT * FROM attempt WHERE role_id = ? ORDER BY id", (role_id,)
         )]
 
     def attempt_summary(self, challenge_id: str) -> dict:
         """Aggregate per-challenge: counts by result + per-role breakdown."""
-        rows = self._query(
+        rows = self._db.query(
             "SELECT result, COUNT(*) AS n FROM attempt WHERE challenge_id = ?"
             " GROUP BY result",
             (challenge_id,),
         )
-        by_role = self._query(
+        by_role = self._db.query(
             "SELECT role_id, result, COUNT(*) AS n FROM attempt"
             " WHERE challenge_id = ? GROUP BY role_id, result",
             (challenge_id,),
@@ -452,19 +420,19 @@ class OrgMemory:
         return d
 
     def get_technique_card(self, card_id: int) -> dict | None:
-        rows = self._query("SELECT * FROM technique_card WHERE id = ?", (card_id,))
+        rows = self._db.query("SELECT * FROM technique_card WHERE id = ?", (card_id,))
         return self._row_to_card(rows[0]) if rows else None
 
     def technique_cards(self, tag: str | None = None) -> list[dict]:
         """List cards; optional substring match against title/applies_to."""
         if tag:
-            rows = self._query(
+            rows = self._db.query(
                 "SELECT * FROM technique_card WHERE title LIKE ?"
                 " OR applies_to LIKE ? ORDER BY id",
                 (f"%{tag}%", f"%{tag}%"),
             )
         else:
-            rows = self._query("SELECT * FROM technique_card ORDER BY id")
+            rows = self._db.query("SELECT * FROM technique_card ORDER BY id")
         return [self._row_to_card(r) for r in rows]
 
     # ------------------------------------------------------------------ #
@@ -480,7 +448,7 @@ class OrgMemory:
                 raise OrgMemError("limit must be a non-negative integer")
             sql += " LIMIT ?"
             args.append(limit)
-        rows = self._query(sql, args)
+        rows = self._db.query(sql, args)
         return [
             {
                 "event_id": r["event_id"],
@@ -492,4 +460,4 @@ class OrgMemory:
         ]
 
     def event_count(self) -> int:
-        return self._query("SELECT COUNT(*) AS n FROM event")[0]["n"]
+        return self._db.query("SELECT COUNT(*) AS n FROM event")[0]["n"]

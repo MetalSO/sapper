@@ -3,12 +3,15 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import tempfile
-from contextlib import closing
 from operator import itemgetter
 from pathlib import Path
 
+
+if __package__:
+    from .sqlite_store import SQLiteStore, open_snapshot
+else:
+    from sqlite_store import SQLiteStore, open_snapshot
 
 DIRECTORIES = ("facts", "intents", "hints")
 NODE = re.compile(r"(facts|intents|hints)/[a-z][a-z0-9_-]{0,16}\.json")
@@ -99,9 +102,7 @@ def _digest(records):
 
 
 def _read(path):
-    uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as db:
-        db.execute("PRAGMA trusted_schema=OFF")
+    with open_snapshot(path) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite integrity check failed")
         records = {}
@@ -161,9 +162,7 @@ def _write(records, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         path = Path(tmp) / "snapshot.db"
         path.touch(mode=0o600)
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("BEGIN")
+        with SQLiteStore(path).transaction() as db:
             db.execute("PRAGMA defer_foreign_keys=ON")
             db.execute(f"PRAGMA user_version={VERSION}")
             db.execute("CREATE TABLE files(name TEXT PRIMARY KEY, content BLOB NOT NULL)")
