@@ -67,3 +67,31 @@ test("live mode retries errors, keeps the last graph and pauses polling", async 
   assert.equal(context.tick, null);
   assert.equal(get("live-txt").textContent, "paused");
 });
+
+test("layout handles reverse order, joins, missing inputs and cycles", () => {
+  const {context} = viewer(false);
+  const facts = ["a","b","c","d","e","f"].map(id=>({id}));
+  const result = context.layout({facts, intents:[
+    {from:["a","b"],to:"c"}, {from:["a"],to:"b"},
+    {from:["missing"],to:"d"}, {from:["e"],to:"f"}, {from:["f"],to:"e"},
+    {from:["c"],to:null}
+  ]});
+  assert.deepEqual({...result.rank}, {a:0,b:1,c:2,d:1,e:0,f:0});
+  assert.equal(result.edges.length,6);
+});
+
+test("unchanged polls skip JSON parsing and keep the graph visible", async () => {
+  const {context,get} = viewer(true);
+  await new Promise(setImmediate);
+  context.fetch = async () => ({ok:true, headers:{get:()=>'"v1"'}, json:async()=>graph});
+  await context.tick();
+  let sent;
+  context.fetch = async (_,options) => {
+    sent = options.headers["If-None-Match"];
+    return {status:304};
+  };
+  await context.tick();
+  assert.equal(sent, '"v1"');
+  assert.equal(get("live-txt").textContent,"live");
+  assert.equal(get("goal-text").textContent,"local");
+});

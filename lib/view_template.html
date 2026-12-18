@@ -152,11 +152,13 @@ const INLINE = /*__GRAPH_JSON__*/ null /*__END__*/;
 const POLL_URL = /*__POLL_URL__*/ null;
 
 async function fetchGraph(){
-  if (INLINE) return INLINE;
+  if (INLINE) return {graph:INLINE};
 
-  const r = await fetch(POLL_URL, {cache:"no-store"});
+  const headers = lastTag ? {"If-None-Match":lastTag} : {};
+  const r = await fetch(POLL_URL, {cache:"no-store", headers});
+  if (r.status === 304 && lastTag) return null;
   if (!r.ok) throw new Error("Graph unavailable");
-  return r.json();
+  return {graph:await r.json(), tag:r.headers?.get("ETag")};
 }
 
 /* ---- layout: layered DAG ---- */
@@ -165,19 +167,30 @@ function layout(g){
   const intents = g.intents || [];
   if (!facts.length) return {nodes:[], edges:[], width:0, height:0};
 
-  const byId = {}; facts.forEach(f=>byId[f.id]=f);
-
-  // rank = longest dependency chain to this fact
-  const rank = {}; facts.forEach(f=>rank[f.id]=0);
-  let changed=true, iter=0;
-  while(changed && iter++ < facts.length+5){
-    changed=false;
-    intents.forEach(i=>{
-      if(i.to && byId[i.to]){
-        const m = Math.max(-1, ...(i.from||[]).map(f=>rank[f] ?? 0));
-        if((rank[i.to] ?? 0) < m+1){ rank[i.to]=m+1; changed=true; }
-      }
-    });
+  // Longest paths in topological order, independent of file order.
+  const byId = Object.create(null), rank = Object.create(null);
+  const pending = Object.create(null), children = Object.create(null);
+  for(const f of facts){
+    byId[f.id]=f;
+    rank[f.id]=pending[f.id]=0;
+  }
+  for(const {from,to} of intents){
+    if(!to || !byId[to]) continue;
+    for(const src of from||[]){
+      if(!byId[src]) { rank[to]=1; continue; }
+      (children[src] ||= []).push(to);
+      pending[to]++;
+    }
+  }
+  const queue = [];
+  for(const {id} of facts) if(!pending[id]) queue.push(id);
+  // Damaged cyclic components retain their finite ranks from resolved parents.
+  for(let head=0; head<queue.length; head++){
+    const id=queue[head];
+    for(const child of children[id]||[]){
+      rank[child]=Math.max(rank[child],rank[id]+1);
+      if(--pending[child]===0) queue.push(child);
+    }
   }
   // group by column
   const cols = {};
@@ -188,11 +201,12 @@ function layout(g){
 
   // geometry
   const NW=205, NH=64, GAPX=80, GAPY=28, PADX=50, PADY=40;
-  const pos = {};
+  const pos = Object.create(null);
+  const compareIds = new Intl.Collator(undefined,{numeric:true}).compare;
   Object.keys(cols).sort((a,b)=>a-b).forEach(r=>{
     const ids = cols[r];
     // keep creation/id order stable, but nudge goal to bottom
-    ids.sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+    if(ids.length>1) ids.sort(compareIds);
     const startY = PADY;
     ids.forEach((id,k)=>{ pos[id]={x:PADX + r*(NW+GAPX), y:startY + k*(NH+GAPY), r:Number(r)}; });
   });
@@ -388,7 +402,7 @@ document.getElementById("btn-fit").onclick=fit;
 const toggle = document.getElementById("btn-autorefresh");
 const reload = document.getElementById("btn-refresh");
 const live = document.getElementById("live");
-let auto = Boolean(POLL_URL), timer, lastGraph, pending = false, failed = false;
+let auto = Boolean(POLL_URL), timer, lastTag, pending = false, failed = false;
 
 function updateStatus(){
   live.classList.toggle("off", !auto || failed);
@@ -402,11 +416,10 @@ async function refresh(){
   pending = true;
   clearTimeout(timer);
   try {
-    const g = await fetchGraph();
-    const snapshot = JSON.stringify(g);
-    if(snapshot !== lastGraph){
-      render(g);
-      lastGraph = snapshot;
+    const result = await fetchGraph();
+    if(result){
+      render(result.graph);
+      lastTag = result.tag;
     }
     failed = false;
   } catch {

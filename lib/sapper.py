@@ -20,6 +20,13 @@ Pure stdlib. See `sapper --help` and SKILL.md.
 """
 from __future__ import annotations
 
+import sys
+
+__version__ = "1.0.0"
+if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
+    print(f"sapper {__version__}")
+    sys.exit(0)
+
 import argparse
 import difflib
 import json
@@ -29,7 +36,6 @@ import secrets
 import shlex
 from contextlib import contextmanager
 import subprocess
-import sys
 import tempfile
 import time
 from datetime import datetime, timedelta
@@ -57,8 +63,6 @@ def _load_sibling(name: str):
 _storage = _load_sibling("storage_io")
 read_json = _storage.read_json
 atomic_write_json = _storage.atomic_write_json
-
-__version__ = "1.0.0"
 
 GOAL_ID = "goal"
 DEFAULT_STORE = ".sapper"
@@ -1075,6 +1079,10 @@ def validate_graph(store: Store) -> list[str]:
 def frontier(store: Store) -> list[dict]:
     intents = store.list_intents()
     fact_ids = {f["id"] for f in store.list_facts()}
+    return _ready_intents(intents, fact_ids)
+
+
+def _ready_intents(intents: list[dict], fact_ids: set[str]) -> list[dict]:
     ready = [i for i in intents if is_ready(i, fact_ids)]
     # claimed intents first (someone's already on them but they're still in-flight),
     # then by creation order.
@@ -1114,7 +1122,7 @@ def render_status(store: Store) -> str:
         lines.append(
             f"flag:   {f['id']} status={d.get('status', 'recorded')}{ch} value={_scrub_inline(str(d.get('value', '')))[:48]}"
         )
-    fr = frontier(store)
+    fr = _ready_intents(g["open_intents"], set(g["fact_ids"]))
     pool = []
     if fr:
         lines.append("")
@@ -3866,6 +3874,7 @@ def _try_open(path: Path) -> bool:
 
 def _view_serve(store: Store, args) -> int:
     """Serve a live HTML view + a JSON poll endpoint via stdlib http.server."""
+    import hashlib
     import http.server
     import socketserver
     import threading
@@ -3883,10 +3892,13 @@ def _view_serve(store: Store, args) -> int:
         def log_message(self, *a):  # silence default logging
             pass
 
-        def respond(self, status, content_type, body):
+        def respond(self, status, content_type, body, etag=None):
             self.send_response(status)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
+            if status != 304:
+                self.send_header("Content-Length", str(len(body)))
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
@@ -3904,7 +3916,11 @@ def _view_serve(store: Store, args) -> int:
                 except Exception:
                     self.respond(500, "application/json", b'{"error":"Graph unavailable"}')
                     return
-                self.respond(200, "application/json", body)
+                etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.respond(304, "application/json", b"", etag)
+                else:
+                    self.respond(200, "application/json", body, etag)
             elif path in ("/", "/index.html"):
                 tpl = _load_view_template().replace(
                     "/*__POLL_URL__*/ null", json.dumps(poll_path)

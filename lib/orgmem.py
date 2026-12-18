@@ -301,16 +301,11 @@ class OrgMemory:
         if kind:
             sql += " AND kind = ?"
             args.append(kind)
-        sql += " ORDER BY id"
-        if limit is not None:
-            if type(limit) is not int or limit < 0:
-                raise OrgMemError("limit must be a non-negative integer")
-            sql += " LIMIT ?"
-            args.append(limit)
-        return [self._row_to_message(r) for r in self._db.query(sql, args)]
+        return self._query_messages(sql, args, limit)
 
     def list_messages(
-        self, kind: str | None = None, since: str | None = None
+        self, kind: str | None = None, since: str | None = None,
+        *, limit: int | None = None,
     ) -> list[dict]:
         sql = "SELECT * FROM message WHERE 1=1"
         args: list = []
@@ -320,7 +315,16 @@ class OrgMemory:
         if since:
             sql += " AND created_at > ?"
             args.append(since)
+        return self._query_messages(sql, args, limit)
+
+    def _query_messages(self, sql: str, args: list, limit: int | None) -> list[dict]:
         sql += " ORDER BY id"
+        if limit is not None:
+            if type(limit) is not int or limit < 0:
+                raise OrgMemError("limit must be a non-negative integer")
+            sql += " LIMIT ?"
+            # SQLite binds signed 64-bit integers. Larger slices include all rows.
+            args.append(min(limit, 2**63 - 1))
         return [self._row_to_message(r) for r in self._db.query(sql, args)]
 
     # ------------------------------------------------------------------ #

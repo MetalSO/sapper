@@ -25,8 +25,10 @@ def file_lock(path: Path):
 
 
 def read_json(path: Path) -> dict:
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+    # Small nodes are consumed in full. Avoid two stream wrappers per file.
+    with open(path, "rb", buffering=0) as fh:
+        raw = fh.read()
+    return json.loads(raw.decode("utf-8"))
 
 
 def atomic_write_json(path: Path, data: dict) -> None:
@@ -41,8 +43,7 @@ def atomic_write_json(path: Path, data: dict) -> None:
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2, sort_keys=False)
-            fh.write("\n")
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)

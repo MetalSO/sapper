@@ -74,6 +74,15 @@ class OrgCliTests(unittest.TestCase):
         rc, out = self.org("roles", "--status", "active")
         self.assertNotIn("worker-1", out)
 
+    def test_global_message_limit(self):
+        for body in ("first", "second"):
+            self.assertEqual(self.org("msg", "--from-role", "1", body)[0], 0)
+        self.assertEqual(self.org("msgs", "--limit", "0"), (0, ""))
+        rc, out = self.org("msgs", "--limit", "1")
+        self.assertEqual(rc, 0)
+        self.assertIn("first", out)
+        self.assertNotIn("second", out)
+
     def test_message_broadcast_and_direct(self):
         self.org("spawn", "a")
         self.org("spawn", "b")

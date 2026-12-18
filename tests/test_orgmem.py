@@ -72,6 +72,19 @@ class LineageTests(OrgMemTestBase):
 
 
 class MessageTests(OrgMemTestBase):
+    def test_limit_after_filters(self):
+        self.mem.send_message(1, None, "task", "skip")
+        self.mem.send_message(1, None, "intel", "first")
+        self.mem.send_message(1, None, "intel", "second")
+        query = self.mem.list_messages
+        self.assertEqual(query(kind="intel", limit=1), query(kind="intel")[:1])
+        self.assertEqual(query(since="9999", limit=1), [])
+        self.assertEqual(query(limit=0), [])
+        self.assertEqual(query(limit=2**80), query())
+        for invalid in (-1, True, 1.5):
+            with self.assertRaises(orgmem.OrgMemError):
+                query(limit=invalid)
+
     def test_messages_for_role_includes_broadcast(self):
         a = self.mem.create_role("a", "scout")
         b = self.mem.create_role("b", "soldier")

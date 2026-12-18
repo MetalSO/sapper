@@ -121,9 +121,7 @@ def run(args, error) -> int:
             if args.role_id is not None:
                 msgs = om.messages_for_role(args.role_id, kind=args.kind, limit=args.limit)
             else:
-                msgs = om.list_messages(kind=args.kind)
-                if args.limit is not None:
-                    msgs = msgs[:args.limit]
+                msgs = om.list_messages(kind=args.kind, limit=args.limit)
             for m in msgs:
                 print(f"m{m['id']}\tr{m['from_role']} -> r{m.get('to_role') or '*'}\t"
                       f"[{m['kind']}]\t{m['body'][:120]}")
