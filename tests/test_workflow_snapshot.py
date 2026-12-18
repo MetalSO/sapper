@@ -112,12 +112,7 @@ class WorkflowSnapshotTests(unittest.TestCase):
 
     def test_interrupted_restore(self):
         self.backup()
-        link = os.link
-        def fail_marker(src, dst):
-            if dst.name == "project.json":
-                raise OSError("simulated interruption")
-            link(src, dst)
-        with patch.object(os, "link", side_effect=fail_marker):
+        with patch.object(snapshots, "_publish", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
                 self.restore()
         self.assertFalse(self.dest.root.exists())
@@ -131,16 +126,19 @@ class WorkflowSnapshotTests(unittest.TestCase):
             self.backup()
         self.assertFalse(self.file.exists())
 
-    def test_failed_link_is_not_backed_up_as_valid(self):
+    def test_interrupted_link_replayed_before_backup(self):
         iid = self.store.add_intent(["f001"], "review", "editor")["id"]
         with patch.object(self.store, "save_intent", side_effect=OSError("interrupted")):
             with self.assertRaises(OSError):
                 self.store.conclude_with_new_fact(iid, "draft", "editor")
-        with self.assertRaisesRegex(ValueError, "does not point"):
-            self.backup()
-        self.assertFalse(self.file.exists())
+        self.assertTrue(self.store.journal.exists())
+        self.backup()
+        self.restore()
+        self.assertEqual(self.dest.get_intent(iid)["to"], "f002")
+        self.assertEqual(self.dest.get_fact("f002")["source_intent"], iid)
+        self.assertFalse(self.store.journal.exists())
 
-    def test_failed_completion_is_not_backed_up_as_valid(self):
+    def test_interrupted_completion_recovers_on_reopen(self):
         save = self.store.save_project
 
         def interrupt(project):
@@ -151,9 +149,11 @@ class WorkflowSnapshotTests(unittest.TestCase):
         with patch.object(self.store, "save_project", side_effect=interrupt):
             with self.assertRaises(OSError):
                 self.store.complete_project(["f001"], "reviewed", "editor")
-        with self.assertRaisesRegex(ValueError, "project is active"):
-            self.backup()
-        self.assertFalse(self.file.exists())
+        reopened = sapper.Store(self.store.root)
+        reopened.require()
+        self.assertEqual(reopened.load_project()["status"], "completed")
+        self.assertEqual(sapper.validate_graph(reopened), [])
+        self.backup()
 
     def test_archive_keeps_extra_files(self):
         (self.store.root / "notes.txt").write_text("private")

@@ -31,7 +31,9 @@ Version 2 snapshots expose `project`, `facts`, `intents`, `dependencies` and `hi
 sapper snapshot upgrade ../old.sapper.sqlite --out ../v2.sapper.sqlite
 ```
 
-Snapshots include only project.json, facts, intents and hints. Preserve the full working directory separately for organization memory, logs, attachments and sessions. Snapshots are unencrypted. Restore trusted files only. Use the required `.sapper.sqlite` suffix and a filesystem supporting hard links. Existing destinations are refused.
+Snapshots include only project.json, facts, intents and hints. Preserve the full working directory separately for organization memory, logs, attachments and sessions. Snapshots are unencrypted. Restore trusted files only. Use the required `.sapper.sqlite` suffix. Backup, KB insertion and static HTML export require hard links. Restore publishes a complete directory by exclusive rename on Windows, Linux with `renameat2`, or macOS with `renamex_np`. Existing destinations are refused.
+
+The graph's parent directory must be writable for a lock that survives archival. After an interrupted multi-file commit, keep `.pending.json`, resolve the write failure and run `sapper validate`. Sapper first tries to finish the pending commit. If it reports a conflict with manual edits, back up the whole directory before comparing the affected nodes with the journal. Graphs damaged before this upgrade have no recovery journal and need separate repair.
 
 `teardown --purge` now archives the entire store beside the original, retaining sensitive files. Stop writers first. Use environment variables for launcher credentials to avoid exposing them in command arguments. Container environments and Docker metadata can still contain credentials.
 

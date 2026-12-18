@@ -264,39 +264,29 @@ class OrgMemory:
             (role_id,),
         )]
 
+    def _relatives(self, role_id: int, *, upstream: bool) -> list[int]:
+        from collections import defaultdict, deque
+        edges = defaultdict(list)
+        for row in self._query("SELECT parent_role_id, child_role_id FROM lineage ORDER BY 1, 2"):
+            parent, child = row
+            src, dst = (child, parent) if upstream else (parent, child)
+            edges[src].append(dst)
+        queue = deque([role_id])
+        seen = {role_id}
+        result = []
+        while queue:
+            for dst in edges[queue.popleft()]:
+                if dst not in seen:
+                    seen.add(dst)
+                    result.append(dst)
+                    queue.append(dst)
+        return result
+
     def lineage_ancestors(self, role_id: int) -> list[int]:
-        """Transitive upstream role_ids (closest first), cycle-safe."""
-        rows = self._query(
-            """
-            WITH RECURSIVE up(rid, depth) AS (
-                SELECT parent_role_id, 1 FROM lineage WHERE child_role_id = ?
-                UNION
-                SELECT l.parent_role_id, up.depth + 1
-                FROM lineage l JOIN up ON l.child_role_id = up.rid
-                WHERE up.depth < 64
-            )
-            SELECT DISTINCT rid FROM up ORDER BY depth
-            """,
-            (role_id,),
-        )
-        return [r["rid"] for r in rows]
+        return self._relatives(role_id, upstream=True)
 
     def lineage_descendants(self, role_id: int) -> list[int]:
-        """Transitive downstream role_ids (closest first), cycle-safe."""
-        rows = self._query(
-            """
-            WITH RECURSIVE down(rid, depth) AS (
-                SELECT child_role_id, 1 FROM lineage WHERE parent_role_id = ?
-                UNION
-                SELECT l.child_role_id, down.depth + 1
-                FROM lineage l JOIN down ON l.parent_role_id = down.rid
-                WHERE down.depth < 64
-            )
-            SELECT DISTINCT rid FROM down ORDER BY depth
-            """,
-            (role_id,),
-        )
-        return [r["rid"] for r in rows]
+        return self._relatives(role_id, upstream=False)
 
     # ------------------------------------------------------------------ #
     # messages
@@ -344,7 +334,9 @@ class OrgMemory:
             sql += " AND kind = ?"
             args.append(kind)
         sql += " ORDER BY id"
-        if limit:
+        if limit is not None:
+            if type(limit) is not int or limit < 0:
+                raise OrgMemError("limit must be a non-negative integer")
             sql += " LIMIT ?"
             args.append(limit)
         return [self._row_to_message(r) for r in self._query(sql, args)]
@@ -483,7 +475,9 @@ class OrgMemory:
         Payloads are JSON-parsed. Replay is total-ordered by event_id."""
         sql = "SELECT * FROM event WHERE event_id > ? ORDER BY event_id"
         args: list = [since_event_id]
-        if limit:
+        if limit is not None:
+            if type(limit) is not int or limit < 0:
+                raise OrgMemError("limit must be a non-negative integer")
             sql += " LIMIT ?"
             args.append(limit)
         rows = self._query(sql, args)

@@ -26,6 +26,8 @@ same zero-dependency approach as `sapper recall`. Stdlib only.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import re
 import sys
 import time
@@ -62,7 +64,6 @@ class KnowledgeBase:
     # -- resolution --
     @classmethod
     def default_root(cls) -> Path:
-        import os
         env = os.environ.get("SAPPER_KB_ROOT")
         if env:
             return Path(env).expanduser()
@@ -83,8 +84,17 @@ class KnowledgeBase:
             except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
                 sys.stderr.write(f"sapper: warning: skipping bad kb entry {p.name}: {exc}\n")
                 continue
-            if isinstance(data, dict) and isinstance(data.get("id"), str):
-                out.append(data)
+            if (not isinstance(data, dict) or data.get("id") != p.stem
+                    or not _KB_ID_RE.fullmatch(p.stem)
+                    or not isinstance(data.get("title"), str)
+                    or not all(data.get(k) is None or isinstance(data[k], str)
+                               for k in ("description", "detail", "source"))
+                    or not all(isinstance(data.get(k, []), list)
+                               and all(isinstance(v, str) for v in data.get(k, []))
+                               for k in ("tags", "commands"))):
+                sys.stderr.write(f"sapper: warning: invalid kb entry {p.name}\n")
+                continue
+            out.append(data)
         return out
 
     def _next_id(self) -> str:
@@ -104,10 +114,11 @@ class KnowledgeBase:
             if not VALID_TAGS_RE.match(t):
                 raise KBError(f"kb tag {t!r} must match [a-z0-9][a-z0-9_-]*")
         commands = [c.strip() for c in (commands or []) if c and c.strip()]
-        if entry_id is None:
+        auto_id = entry_id is None
+        if auto_id:
             self.ensure()
             entry_id = self._next_id()
-        elif not _KB_ID_RE.match(entry_id):
+        elif not _KB_ID_RE.fullmatch(entry_id):
             raise KBError(f"kb entry id must look like kb001, got {entry_id!r}")
         entry = {
             "id": entry_id,
@@ -120,15 +131,24 @@ class KnowledgeBase:
             "created_at": _now_iso(),
         }
         self.ensure()
-        path = self.entries_dir / f"{entry_id}.json"
-        if path.exists():
-            raise KBError(f"kb entry {entry_id} already exists ({path})")
-        path.write_text(json.dumps(entry, ensure_ascii=False, indent=2) + "\n",
-                        encoding="utf-8")
-        return entry
+        # Hard-link publication is exclusive even across processes.
+        with tempfile.TemporaryDirectory(dir=self.entries_dir) as tmp:
+            staged = Path(tmp) / "entry"
+            while True:
+                path = self.entries_dir / (entry["id"] + ".json")
+                staged.write_text(json.dumps(entry, ensure_ascii=False, indent=2) + "\n",
+                                  encoding="utf-8")
+                try:
+                    os.link(staged, path)
+                except FileExistsError:
+                    if not auto_id:
+                        raise KBError(f"kb entry {entry_id} already exists ({path})")
+                    entry["id"] = self._next_id()
+                    continue
+                return entry
 
     def get(self, entry_id: str) -> dict:
-        if not _KB_ID_RE.match(entry_id):
+        if not _KB_ID_RE.fullmatch(entry_id):
             raise KBError(f"kb entry id must look like kb001, got {entry_id!r}")
         path = self.entries_dir / f"{entry_id}.json"
         if not path.exists():
@@ -137,6 +157,8 @@ class KnowledgeBase:
 
     # -- search --
     def search(self, query: str, tag: str | None = None, limit: int = 5) -> list[dict]:
+        if type(limit) is not int or limit < 0:
+            raise KBError("limit must be a non-negative integer")
         if not query or not query.strip():
             return []
         q_tokens = set(_tokenize(query))

@@ -26,6 +26,8 @@ import json
 import os
 import re
 import secrets
+import shlex
+from contextlib import contextmanager
 import subprocess
 import sys
 import tempfile
@@ -140,6 +142,27 @@ class Store:
         self.hints_dir = root / "hints"
         self.project_file = root / "project.json"
         self.lock_file = root / LOCK_NAME
+        self.journal = root / ".pending.json"
+        self._identity = self._root_id()
+
+    def _root_id(self):
+        try:
+            st = self.root.stat()
+            return st.st_dev, st.st_ino
+        except FileNotFoundError:
+            return None
+
+    @contextmanager
+    def lifecycle(self):
+        # The lock must survive renaming the entire graph.
+        root = self.root.resolve()
+        lock = root.parent / f".{root.name.lstrip('.') or 'root'}.lifecycle.lock"
+        if lock.is_symlink():
+            raise FGError(f"refusing linked lifecycle lock: {lock}")
+        with _storage.file_lock(lock):
+            if self._identity is not None and self._identity != self._root_id():
+                raise FGError("graph was replaced or archived; reopen the store")
+            yield
 
     # -- existence --
     def exists(self) -> bool:
@@ -151,6 +174,10 @@ class Store:
                 f"no fact graph here ({self.root}). run `sapper init` first, or "
                 f"use --store <path>."
             )
+
+        if self.journal.exists():
+            with self.locked():
+                pass  # Finish an interrupted commit before CLI reads.
 
     # -- init --
     def init(self, origin: str, goal: str) -> None:
@@ -207,8 +234,68 @@ class Store:
                 raise
 
     # -- locking --
+    @contextmanager
     def locked(self):
-        return _storage.file_lock(self.lock_file)
+        with self.lifecycle(), _storage.file_lock(self.lock_file):
+            self._identity = self._root_id()
+            if self.journal.is_symlink():
+                raise FGError("refusing linked pending commit")
+            if self.journal.exists():
+                if not self.exists():
+                    raise FGError("pending commit without project metadata")
+                try:
+                    self._apply_commit(read_json(self.journal))
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise FGError(f"invalid pending commit: {exc}") from exc
+            yield
+
+    def _commit(self, intent, *, fact=None, project=None):
+        # A published journal commits the operation. All following writes
+        # are idempotent, including recovery after an interrupted replay.
+        pending = {"intent": intent, "fact": fact, "project": project}
+        self._apply_commit(pending, publish=True)
+
+    def _apply_commit(self, pending, *, publish=False):
+        intent, fact, project = (pending[k] for k in ("intent", "fact", "project"))
+        if _node_schema_errors(intent, "intent") or not intent["to"]:
+            raise FGError("invalid intent in pending commit")
+        if (fact is None) == (project is None):
+            raise FGError("pending commit must contain exactly one fact or project")
+        if fact is not None:
+            if (_node_schema_errors(fact, "fact") or fact["id"] == GOAL_ID
+                    or fact["source_intent"] != intent["id"] or fact["id"] != intent["to"]):
+                raise FGError("invalid fact in pending commit")
+        if project is not None and (not isinstance(project, dict) or project.get("id") != "proj"
+                                    or project.get("status") != "completed" or intent["to"] != GOAL_ID):
+            raise FGError("invalid project in pending commit")
+        if project is not None:
+            current = self.load_project()
+            current.update(status="completed", completed_at=project.get("completed_at"))
+            if current != project or not isinstance(project.get("completed_at"), str):
+                raise FGError("pending completion does not match project")
+        # Do not overwrite manual edits made after an interrupted write.
+        changes = [(self.intents_dir / (intent["id"] + ".json"), intent)]
+        if fact is not None:
+            changes.append((self.facts_dir / (fact["id"] + ".json"), fact))
+        if not publish:
+            self._validate_from(intent["from"])
+        if publish:
+            pending["before"] = [read_json(path) if path.exists() else None for path, _ in changes]
+            atomic_write_json(self.journal, pending)
+        else:
+            before = pending["before"]
+            if not isinstance(before, list) or len(before) != len(changes):
+                raise FGError("invalid pending commit history")
+            for (path, after), original in zip(changes, before):
+                actual = read_json(path) if path.exists() else None
+                if actual != original and actual != after:
+                    raise FGError(f"pending commit conflicts with edits to {path}")
+        if fact is not None:
+            atomic_write_json(self.facts_dir / (fact["id"] + ".json"), fact)
+        self.save_intent(intent)
+        if project is not None:
+            self.save_project(project)
+        self.journal.unlink()
 
     # -- project --
     def load_project(self, *, audit: bool = False) -> dict:
@@ -252,8 +339,10 @@ class Store:
         # Counters are metadata, not the source of truth.  If a user restores
         # or hand-edits a graph with a stale counter, skip occupied ids instead
         # of silently replacing an existing node.
-        while directory is not None and (directory / f"{prefix}{n:03d}.json").exists():
+        directories = (self.facts_dir, self.intents_dir) if kind in ("fact", "intent") else (directory,)
+        while any(d is not None and (d / f"{prefix}{n:03d}.json").exists() for d in directories):
             n += 1
+        _validate_lookup_id(f"{prefix}{n:03d}", kind)
         project["counters"][kind] = n
         self.save_project(project)
         return f"{prefix}{n:03d}"
@@ -286,6 +375,7 @@ class Store:
                 source = self.get_intent(source_intent)
                 if source["to"] is not None:
                     raise FGError(f"intent {source_intent} already concluded")
+                self._validate_from(source["from"])
                 _check_conclusion_permission(source, creator, allow_unconfirmed=False)
             fid = self._next_id("fact", "f")
             fact = {
@@ -299,13 +389,14 @@ class Store:
                 "creator": creator,
                 "source_intent": source_intent,
             }
-            atomic_write_json(self.facts_dir / f"{fid}.json", fact)
-            if source is not None:
+            if source is None:
+                atomic_write_json(self.facts_dir / f"{fid}.json", fact)
+            else:
                 source["to"] = fid
                 source["status"] = "done"
                 source["concluded_at"] = now_iso()
                 source["worker"] = creator or source.get("worker")
-                self.save_intent(source)
+                self._commit(source, fact=fact)
             return fact
 
     # -- intents --
@@ -324,13 +415,13 @@ class Store:
             raise FGError("intent must have at least one `from` fact")
         if any(not isinstance(fid, str) for fid in fact_ids):
             raise FGError("intent `from` ids must be strings")
-        existing = {f["id"] for f in self.list_facts()}
         for fid in fact_ids:
-            if fid not in existing:
-                raise FGError(f"from fact {fid} does not exist")
             if fid == GOAL_ID:
                 raise FGError("`goal` cannot be used in `from`")
             _validate_lookup_id(fid, "fact")
+            if not (self.facts_dir / f"{fid}.json").is_file():
+                raise FGError(f"from fact {fid} does not exist")
+            self.get_fact(fid)
 
     def add_intent(
         self,
@@ -387,6 +478,8 @@ class Store:
                     ("fact", self.facts_dir / f"{node_id}.json"),
                     ("intent", self.intents_dir / f"{node_id}.json"),
                 ])
+            if sum(path.exists() for _, path in candidates) > 1:
+                raise FGError(f"ambiguous node id: {node_id}")
             for kind, path in candidates:
                 if path.exists():
                     node = _read_node(path, kind)
@@ -422,6 +515,7 @@ class Store:
                 raise FGError(
                     f"intent {iid} already concluded (to={intent['to']})"
                 )
+            self._validate_from(intent["from"])
             _check_conclusion_permission(intent, worker, allow_unconfirmed)
             if to_fact_id != GOAL_ID:
                 _validate_lookup_id(to_fact_id, "fact")
@@ -439,6 +533,8 @@ class Store:
             if to_fact_id != GOAL_ID:
                 # fact must exist
                 target_fact = self.get_fact(to_fact_id)
+                if _has_cycle([*self.list_intents(), dict(intent, to=to_fact_id)]):
+                    raise FGError("link would create a dependency cycle")
                 source_intent = target_fact.get("source_intent")
                 if source_intent not in (None, iid):
                     raise FGError(
@@ -446,17 +542,17 @@ class Store:
                     )
                 if source_intent is None:
                     target_fact["source_intent"] = iid
-                    atomic_write_json(self.facts_dir / f"{to_fact_id}.json", target_fact)
             intent["to"] = to_fact_id
             intent["status"] = "complete" if to_fact_id == GOAL_ID else "done"
             intent["concluded_at"] = now_iso()
             intent["worker"] = worker or intent.get("worker")
-            self.save_intent(intent)
             if to_fact_id == GOAL_ID:
                 project = self.load_project()
                 project["status"] = "completed"
                 project["completed_at"] = now_iso()
-                self.save_project(project)
+                self._commit(intent, project=project)
+            else:
+                self._commit(intent, fact=target_fact)
             return intent
 
     def complete_project(self, from_ids: list[str], note: str, worker: str) -> dict:
@@ -493,10 +589,10 @@ class Store:
                 "created_at": now_iso(),
                 "concluded_at": now_iso(),
             }
-            atomic_write_json(self.intents_dir / f"{iid}.json", intent)
+            project = self.load_project()
             project["status"] = "completed"
             project["completed_at"] = now_iso()
-            self.save_project(project)
+            self._commit(intent, project=project)
             return intent
 
     def conclude_with_new_fact(
@@ -519,7 +615,10 @@ class Store:
                     f"intent {iid} already concluded (to={intent['to']}); "
                     f"dropping duplicate executor result"
                 )
+            self._validate_from(intent["from"])
             _check_conclusion_permission(intent, worker, allow_unconfirmed=allow_unconfirmed)
+            if not isinstance(worker, str) or not worker.strip():
+                raise FGError("worker cannot be empty")
             if not isinstance(description, str) or not description.strip():
                 raise FGError("fact description cannot be empty")
             fid = self._next_id("fact", "f")
@@ -534,12 +633,11 @@ class Store:
                 "creator": worker,
                 "source_intent": iid,
             }
-            atomic_write_json(self.facts_dir / f"{fid}.json", fact)
             intent["to"] = fid
             intent["status"] = "done"
             intent["concluded_at"] = now_iso()
             intent["worker"] = worker or intent.get("worker")
-            self.save_intent(intent)
+            self._commit(intent, fact=fact)
             return fact, intent
 
     def claim_intent(self, iid: str, worker: str) -> dict:
@@ -547,6 +645,9 @@ class Store:
             intent = self.get_intent(iid)
             if intent["to"] is not None:
                 raise FGError(f"intent {iid} already concluded")
+            self._validate_from(intent["from"])
+            if not isinstance(worker, str) or not worker.strip():
+                raise FGError("worker cannot be empty")
             if intent.get("requires_confirmation") and not intent.get("confirmed_at"):
                 raise FGError(f"intent {iid} requires confirmation before it can be claimed")
             owner = intent.get("worker")
@@ -710,6 +811,8 @@ def _node_schema_errors(data: object, kind: str) -> list[str]:
             for x in data.get("from", [])
         ):
             errors.append("'from' must be a list of strings")
+        elif len(set(data["from"])) != len(data["from"]):
+            errors.append("duplicate dependency")
         if "to" not in data or (
             data.get("to") is not None
             and (
@@ -733,6 +836,12 @@ def _node_schema_errors(data: object, kind: str) -> list[str]:
         if "confirmed_at" not in data or (data.get("confirmed_at") is not None and not isinstance(data.get("confirmed_at"), str)):
             errors.append("'confirmed_at' must be a string or null")
         status = data.get("status")
+        if not isinstance(status, str):
+            return errors
+        if status == "claimed" and not (isinstance(data.get("worker"), str) and data["worker"].strip()):
+            errors.append("claimed intent needs a worker")
+        if status == "open" and data.get("worker") is not None:
+            errors.append("open intent cannot have a worker")
         target = data.get("to")
         if status in {"done", "complete"} and target is None:
             errors.append("completed status requires a target")
@@ -862,6 +971,19 @@ def build_graph_view(store: Store) -> dict:
     }
 
 
+def _has_cycle(intents):
+    from graphlib import TopologicalSorter, CycleError
+    graph = TopologicalSorter()
+    for intent in intents:
+        if intent["to"] is not None:
+            graph.add(intent["to"], *intent["from"])
+    try:
+        graph.prepare()
+    except CycleError:
+        return True
+    return False
+
+
 def validate_graph(store: Store) -> list[str]:
     """Return integrity errors without mutating the graph.
 
@@ -874,6 +996,8 @@ def validate_graph(store: Store) -> list[str]:
         project = store.load_project(audit=True)
     except FGError as exc:
         return [str(exc)]
+    if project["id"] != "proj":
+        errors.append("project id must be 'proj'")
     if project.get("status") not in {"active", "completed"}:
         errors.append(f"project status must be 'active' or 'completed', got {project.get('status')!r}")
     counters = project.get("counters", {})
@@ -906,6 +1030,10 @@ def validate_graph(store: Store) -> list[str]:
 
     facts = by_kind["fact"]
     intents = by_kind["intent"]
+    for node_id in sorted(facts.keys() & intents.keys()):
+        errors.append(f"ambiguous fact and intent id: {node_id}")
+    if _has_cycle(intents.values()):
+        errors.append("dependency cycle")
     if GOAL_ID not in facts:
         errors.append("missing terminal goal fact")
     elif facts[GOAL_ID].get("description") != project.get("goal"):
@@ -928,6 +1056,8 @@ def validate_graph(store: Store) -> list[str]:
         elif source is not None and intents[source].get("to") != fid:
             errors.append(f"fact {fid}: source intent {source} does not point to this fact")
     goal_intents = [i for i in intents.values() if i["to"] == GOAL_ID]
+    if len(goal_intents) > 1:
+        errors.append("multiple completion edges")
     if project.get("status") == "completed" and not goal_intents:
         errors.append("project is completed but no intent targets the goal")
     if project.get("status") == "active" and goal_intents:
@@ -1577,7 +1707,8 @@ def cmd_init(args) -> int:
     if args.force and store.root.exists():
         _assert_safe_store_root(store.root, "overwrite")
         # Finish all writes before moving the original. Keep both on one volume.
-        with tempfile.TemporaryDirectory(dir=store.root.parent) as tmp:
+        with store.lifecycle(), tempfile.TemporaryDirectory(dir=store.root.parent) as tmp:
+            _assert_safe_store_root(store.root, "overwrite")
             staged = Store(Path(tmp) / "graph")
             staged.init(origin=args.origin or "", goal=goal)
             backup = _archive_store(store.root)
@@ -1636,7 +1767,8 @@ def cmd_snapshot(args) -> int:
 def cmd_validate(args) -> int:
     store = Store(Path(args.store))
     store.require()
-    errors = validate_graph(store)
+    with store.locked():
+        errors = validate_graph(store)
     if errors:
         print(f"graph invalid: {len(errors)} error(s)")
         for error in errors:
@@ -1677,9 +1809,12 @@ def cmd_pick(args) -> int:
             i for i in fr
             if not args.claim or not i.get("worker") or i.get("worker") == worker
         ]
-    if not pool and args.any:
+    if not pool and args.any and not args.claim:
         # escape hatch: include intents not yet ready (e.g. awaiting confirmation)
         pool = [i for i in store.list_intents() if is_open(i)]
+    if not pool and args.claim:
+        print("(nothing available to claim)")
+        return 0
     if not pool:
         print("(nothing ready; pass --any to include unconfirmed/blocked open intents)")
         return 0
@@ -2093,8 +2228,7 @@ def _load_orgmem_module():
     return module
 
 
-def _org(args):
-    module = _load_orgmem_module()
+def _org(args, module):
     db = Path(args.store).resolve() / "orgmem.db"
     om = module.OrgMemory(db)
     om.init_schema()
@@ -2103,8 +2237,10 @@ def _org(args):
 
 def cmd_org(args) -> int:
     module = _load_orgmem_module()
-    om = _org(args)
+    om = _org(args, module)
     act = args.action
+    if args.limit is not None and args.limit < 0:
+        raise FGError("--limit must be a non-negative integer")
 
     def need(value, what):
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -2160,7 +2296,7 @@ def cmd_org(args) -> int:
                 msgs = om.messages_for_role(args.role_id, kind=args.kind, limit=args.limit)
             else:
                 msgs = om.list_messages(kind=args.kind)
-                if args.limit:
+                if args.limit is not None:
                     msgs = msgs[:args.limit]
             for m in msgs:
                 print(f"m{m['id']}\tr{m['from_role']} -> r{m.get('to_role') or '*'}\t"
@@ -2824,7 +2960,7 @@ def _fleet_load(path: Path) -> dict:
 def _sapper_engine_prefix() -> str:
     """Absolute, PATH-independent way to invoke this CLI in generated
     commands (tmux panes may not have ~/.local/bin on PATH)."""
-    return f"python3 {Path(__file__).resolve()}"
+    return f"python3 {shlex.quote(Path(__file__).resolve().as_posix())}"
 
 
 def _fleet_pane_command(cfg: dict, pane: dict, base_dir: Path | None = None) -> str:
@@ -2833,16 +2969,17 @@ def _fleet_pane_command(cfg: dict, pane: dict, base_dir: Path | None = None) -> 
     deadline = cfg.get("deadline")
     engine = _sapper_engine_prefix()
     if ptype == "command":
-        cmd = f"{engine} command --root {root}"
+        cmd = f"{engine} command --root {shlex.quote(str(root))}"
         if deadline:
-            cmd += f" --deadline {deadline}"
+            cmd += f" --deadline {shlex.quote(str(deadline))}"
         extra = pane.get("extra_args", "")
         cmd += f" {extra}" if extra else ""
     elif ptype.startswith("auto:"):
         name = ptype.split(":", 1)[1]
-        cmd = f"{engine} --store {root}/{name}/.sapper auto"
+        store_path = shlex.quote(f"{root}/{name}/.sapper")
+        cmd = f"{engine} --store {store_path} auto"
         if deadline:
-            cmd += f" --deadline {deadline}"
+            cmd += f" --deadline {shlex.quote(str(deadline))}"
         extra = pane.get("extra_args", "")
         cmd += f" {extra}" if extra else ""
     elif ptype == "shell":
@@ -2853,7 +2990,7 @@ def _fleet_pane_command(cfg: dict, pane: dict, base_dir: Path | None = None) -> 
     else:
         raise FGError(f"unknown fleet pane type {ptype!r}")
     if base_dir is not None:
-        cmd = f"cd {base_dir} && {cmd}"
+        cmd = f"cd {shlex.quote(base_dir.as_posix())} && {cmd}"
     return cmd
 
 
@@ -3043,6 +3180,8 @@ def cmd_doc(args) -> int:
     store.require()
     _validate_lookup_id(args.id, "node")
     # Resolve the node (fact or intent) without ever accepting a path-like id.
+    if (store.facts_dir / f"{args.id}.json").exists() and (store.intents_dir / f"{args.id}.json").exists():
+        raise FGError(f"ambiguous node id: {args.id}")
     if args.id == GOAL_ID or (store.facts_dir / f"{args.id}.json").exists():
         node = store.get_fact(args.id)
     elif (store.intents_dir / f"{args.id}.json").exists():
@@ -3718,7 +3857,8 @@ def cmd_setup(args) -> int:
         changed, msgs = patch.add(target, str(_hook_script_path()))
     except (OSError, ValueError) as exc:
         if made_graph:
-            backup = _archive_store(store.root)
+            with store.lifecycle():
+                backup = _archive_store(store.root)
             raise FGError(f"could not update {target}: {exc}; new graph saved at {backup}") from exc
         raise FGError(f"could not update {target}: {exc}") from exc
     for m in msgs:
@@ -3754,6 +3894,7 @@ def cmd_teardown(args) -> int:
     patch = _load_settings_patch()
     target = patch.project_settings_path(project_dir)
     store_root = Path(args.store)
+    purge_store = Store(store_root) if args.purge else None
     if args.purge and store_root.exists():
         _assert_safe_store_root(store_root, "purge")
     ap = project_dir / "AGENTS.md"
@@ -3776,9 +3917,10 @@ def cmd_teardown(args) -> int:
         print(f"kept existing {ap}")
 
     if args.purge:
-        if store_root.exists():
-            _assert_safe_store_root(store_root, "purge")
-            backup = _archive_store(store_root)
+        if store_root.exists() and purge_store._identity is not None:
+            with purge_store.lifecycle():
+                _assert_safe_store_root(store_root, "purge")
+                backup = _archive_store(store_root)
             print(f"archived entire store at {backup} (sensitive data retained)")
     else:
         sr = Path(args.store)
@@ -3842,9 +3984,12 @@ def cmd_view(args) -> int:
     out = Path(args.out) if args.out else (store.root.parent / "sapper-graph.html")
     html = _render_static_html(store)
     try:
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(html)
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            staged = Path(tmp) / "graph.html"
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            os.link(staged, out)
     except FileExistsError as exc:
         raise FGError(f"{out} already exists; choose a different --out path") from exc
     # try to open it in the default browser (best-effort, non-fatal)
@@ -3964,9 +4109,9 @@ def deadline_from_args(args) -> float | None:
     one of the two."""
     deadline = getattr(args, "deadline", None)
     minutes = getattr(args, "minutes", None)
-    if deadline and minutes:
+    if deadline is not None and minutes is not None:
         raise FGError("pass either --deadline or --minutes, not both")
-    if deadline:
+    if deadline is not None:
         text = deadline.strip()
         try:
             if text.endswith("Z"):
@@ -3979,8 +4124,8 @@ def deadline_from_args(args) -> float | None:
         if dt.tzinfo is None:
             dt = dt.astimezone()  # interpret naive local time
         return dt.timestamp()
-    if minutes:
-        if minutes <= 0:
+    if minutes is not None:
+        if type(minutes) is not int or minutes <= 0:
             raise FGError("--minutes must be positive")
         return time.time() + minutes * 60
     return None

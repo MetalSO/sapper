@@ -145,7 +145,15 @@ def backup(store, output, audit):
     return _write(records, output)
 
 
+def _check_destination(path):
+    for parent in path.resolve().parents:
+        if (os.path.normcase(parent.name) in DIRECTORIES
+                and (parent.parent / "project.json").is_file()):
+            raise ValueError("destination inside graph node directory")
+
+
 def _write(records, output):
+    _check_destination(output)
     if not output.name.endswith(".sapper.sqlite"):
         raise ValueError("snapshot filename must end in .sapper.sqlite")
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -168,6 +176,7 @@ def _write(records, output):
 
 
 def upgrade(source, output, store_type, audit):
+    _check_destination(output)
     records = _read(source)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         _stage(records, store_type(Path(tmp)), audit)
@@ -185,30 +194,31 @@ def _stage(records, store, audit):
 def restore(source, store, audit):
     records = _read(source)
     root = store.root
-    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
-        staged = Path(tmp)
+    _check_destination(root)
+    with store.lifecycle(), tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        staged = Path(tmp) / "graph"
+        staged.mkdir(mode=0o700)
         _stage(records, type(store)(staged), audit)
-        _publish(staged, root, records)
+        _publish(staged, root)
     return len(records)
 
 
-def _publish(staged, root, records):
-    # Reserve a fresh destination. Publish the existence marker last.
-    root.mkdir(mode=0o700)
-    created = []
-    try:
-        for folder in DIRECTORIES:
-            (root / folder).mkdir()
-            created.append(root / folder)
-        for name in sorted(records, key=lambda key: key == "project.json"):
-            path = root / name
-            os.link(staged / name, path)
-            created.append(path)
-    except BaseException:
-        for path in reversed(created):
-            if path.is_dir():
-                path.rmdir()
-            else:
-                path.unlink()
-        root.rmdir()
-        raise
+def _publish(staged, root):
+    """Expose the complete tree in one operation, never replace even an empty directory."""
+    if os.name == "nt":
+        staged.rename(root)  # Windows rename always refuses existing destinations.
+        return
+    import ctypes
+    import sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(staged), os.fsencode(root)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        # AT_FDCWD, RENAME_NOREPLACE
+        result = libc.renameat2(-100, src, -100, dst, 1)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    else:
+        raise OSError("filesystem needs exclusive directory rename support")
+    if result:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(root))

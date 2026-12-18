@@ -31,7 +31,9 @@ sapper --store ../review-copy validate
 sapper snapshot upgrade ../old.sapper.sqlite --out ../v2.sapper.sqlite
 ```
 
-快照仅包含 `project.json` 和 `facts/`、`intents/`、`hints/`，不含组织记忆、日志、附件和会话。请单独保留完整工作目录。快照未加密，只恢复可信来源。备份文件名须以 `.sapper.sqlite` 结尾，目标文件系统需支持硬链接。已有文件和目录不会被覆盖。
+快照仅包含 `project.json` 和 `facts/`、`intents/`、`hints/`，不含组织记忆、日志、附件和会话。请单独保留完整工作目录。快照未加密，只恢复可信来源。备份文件名须以 `.sapper.sqlite` 结尾。备份、知识库新增和静态 HTML 导出需要硬链接。恢复通过独占重命名一次性发布完整目录，支持 Windows、提供 `renameat2` 的 Linux 和提供 `renamex_np` 的 macOS。已有目标不会被覆盖。
+
+图目录的父目录需可写，以便创建跨归档保留的锁。多文件提交中断后，请保留 `.pending.json`，排除写入故障后执行 `sapper validate`。程序会先尝试完成待处理的提交。若报告与手动编辑冲突，请先备份整个目录，再对照日志核对相关节点。升级前已损坏的图没有恢复日志，需单独修复。
 
 `teardown --purge` 现在会把整个目录移到同级的 `.sapper.backup-*`，敏感数据仍然保留。请先停止所有写入。启动脚本支持从环境读取凭据，避免在命令行中输入密钥。容器环境及 Docker 元数据仍可能包含这些值。
 

@@ -49,3 +49,6 @@ COMMANDER-HANDOVER.md
 
 # Private workflow snapshots
 **/*.sapper.sqlite*
+
+# Stable locks shared across graph replacements
+.*.lifecycle.lock
